@@ -1,0 +1,50 @@
+TEES Emergent Field Cascade — Test Log
+=======================================
+
+Дата: 2026-10-02
+Кластер: tees_cluster_v2.3
+Тест: test_cluster_basic.py
+
+Результат: 43/43 PASSED
+
+--- Проверки ---
+
+1. Базовые тесты (43/43)
+   - TestAdaptive: 3/3
+   - TestCreation: 4/4
+   - TestEdgeCases: 4/4
+   - TestGrover: 5/5
+   - TestLRUCache: 4/4
+   - TestPerformance: 3/3
+   - TestQubitDirect: 6/6
+   - TestSha256: 4/4
+   - TestTspBasic: 6/6
+   - TestTspParallel: 4/4
+
+2. Параллельный TSP (100 городов, 20 партиций)
+   Результат: OK: 100 route, 5696.62 distance
+   Статус: ✅ (ранее был IndexError)
+
+3. Утечки памяти (10 прогонов massive TSP)
+   Рост: 192 байта
+   Статус: ✅ OK: утечек нет
+
+4. busy состояние
+   До: 0
+   После: 0
+   Статус: ✅ OK
+
+--- Версии ---
+
+Python: 3.12.10
+pytest: не использовался (свой раннер)
+ОС: Windows 10/11
+Кластер: tees_cluster_v2.3
+
+--- Ключевые изменения v2.3 ---
+
+- Qubit.busy / busy_since / busy_lock
+- Qubit._acquire_busy / _release_busy
+- Qubit.get_specialty_score учитывает busy
+- TSPQubit.solve_tsp защищён acquire/release
+- QuantumTSPQubit.solve_tsp_qiea защищён acquire/release
