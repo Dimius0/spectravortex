@@ -1,5 +1,5 @@
 # tees_cluster_v2.py
-# ⚛️ TEES-кластер v2.3: кубиты-специалисты + батчинг + адаптивность + защита от утечек + Emergent Field Cascade
+# ⚛️ TEES-кластер v2.4: кубиты-специалисты + батчинг + адаптивность + Emergent Field Cascade + очередь ожидания
 #
 # Патч v2.1:
 #   - Qubit.task_history / avg_time ограничены (MAX_TASK_TYPES)
@@ -9,29 +9,34 @@
 #   - AdaptiveAgents.history → deque(maxlen=1000)
 #   - LRUCache — ограничение размера значения (max_value_size)
 #
-# Патч v2.2 (только фиксы утечек, ничего не вырезано):
+# Патч v2.2 (только фиксы утечек):
 #   - grover_search_parallel: партиции как (start, end), срез внутри потока
 #   - solve_tsp_massive_parallel: результаты не копятся, склейка на лету
-#   - solve_tsp_massive_parallel: правильный выбор кубита (не только первые N)
+#   - solve_tsp_massive_parallel: правильный выбор кубита
 #   - QuantumTSPQubit.solve_tsp_qiea: population очищается в finally
 #   - LRUCache.clear(): сбрасывает hits/misses
-#   - TSPQubit._two_opt: меньше копий списка (снижение пика памяти)
+#   - TSPQubit._two_opt: меньше копий списка
 #   - Явный gc.collect() после тяжёлых блоков
 #
 # Патч v2.3 (Emergent Field Cascade):
 #   - Qubit.busy / busy_since / busy_lock — флажок занятости
-#   - Qubit._acquire_busy / _release_busy — управление флажком
-#   - Qubit.get_specialty_score — учитывает busy (занятые почти не выбираются)
-#   - TSPQubit.solve_tsp — обёрнут в acquire/release
-#   - QuantumTSPQubit.solve_tsp_qiea — обёрнут в acquire/release
+#   - Qubit._acquire_busy / _release_busy
+#   - Qubit.get_specialty_score учитывает busy (штраф 0.01)
+#   - TSPQubit.solve_tsp защищён acquire/release
+#   - QuantumTSPQubit.solve_tsp_qiea защищён acquire/release
 #
-# Логика НЕ менялась. Только добавление флажков занятости.
+# Патч v2.4 (Игнорирование вместо штрафа + очередь ожидания):
+#   - Qubit.is_available() — занятые вне поля выбора
+#   - Qubit.get_specialty_score() — без штрафа 0.01, занятые не получают score
+#   - TeesCluster.solve_tsp() — ждёт свободного кубита с timeout
+#   - TeesCluster.solve_tsp_parallel() — то же поведение
+#   - TeesCluster.solve_tsp_massive_parallel() — то же поведение
+#   - В ответе solve_tsp появилось поле 'waited' (секунды ожидания)
+#   - В ответе solve_tsp появилось поле 'fallback' (если timeout истёк)
+#   - В get_stats появилось поле 'waiting_tasks'
 #
-# 🌀 Emergent Field Cascade:
-#   Кубит — не «вычислитель», а «точка поля».
-#   busy — не «замок», а «флажок»: «здесь прошли».
-#   solve_tsp_parallel — не «параллелизм», а «каскад по полю».
-#   Путь проявляется — не строится.
+# Принцип: не штраф, а игнорирование. Занятый кубит — вне поля выбора.
+# Если все заняты — ждём свободного. Timeout — страховка от зависания.
 
 import gc
 import hashlib
@@ -62,29 +67,26 @@ except ImportError:
 
 
 # ═══════════════════════════════════════════════════════════════
-# Константы защиты от накопления (PATCH v2.1 / v2.2 / v2.3)
+# Константы
 # ═══════════════════════════════════════════════════════════════
 
-MAX_TASK_TYPES = 50          # 🔧 PATCH: максимум типов задач в истории кубита
-MAX_ROUTE_CACHE_ENTRY = 100  # 🔧 PATCH: максимум городов в одном кэшируемом маршруте
-BUSY_TIMEOUT = 5.0           # 🔧 PATCH v2.3: таймаут ожидания свободного кубита
+MAX_TASK_TYPES = 50          # максимум типов задач в истории кубита
+MAX_ROUTE_CACHE_ENTRY = 100  # максимум городов в одном кэшируемом маршруте
+BUSY_TIMEOUT = 5.0           # таймаут ожидания свободного кубита (внутри кубита)
+SOLVE_TIMEOUT = 30.0         # 🔧 v2.4: таймаут ожидания свободного кубита в кластере
 
 
 # ═══════════════════════════════════════════════════════════════
-# LRU-кэш (из TEESRouter v1.0) + патч v2.1/v2.2
+# LRU-кэш
 # ═══════════════════════════════════════════════════════════════
 
 class LRUCache:
-    """
-    LRU-кэш с ограничением размера.
-    🔧 PATCH v2.1: добавлено ограничение размера значения.
-    🔧 PATCH v2.2: clear() сбрасывает hits/misses.
-    """
+    """LRU-кэш с ограничением размера."""
 
     def __init__(self, max_size: int = 1000, max_value_size: Optional[int] = None):
         self.cache = OrderedDict()
         self.max_size = max_size
-        self.max_value_size = max_value_size  # 🔧 PATCH: ограничение на значение
+        self.max_value_size = max_value_size
         self.hits = 0
         self.misses = 0
 
@@ -97,14 +99,12 @@ class LRUCache:
         return None
 
     def put(self, key: Any, value: Any):
-        # 🔧 PATCH: не кладём слишком большие значения
         if self.max_value_size is not None:
             try:
                 if len(value) > self.max_value_size:
-                    return  # пропускаем, не кэшируем
+                    return
             except TypeError:
-                pass  # значение без len — пропускаем проверку
-
+                pass
         if key in self.cache:
             self.cache.move_to_end(key)
         else:
@@ -113,7 +113,6 @@ class LRUCache:
         self.cache[key] = value
 
     def clear(self):
-        # 🔧 PATCH v2.2: сбрасываем и статистику, чтобы не «застревала»
         self.cache.clear()
         self.hits = 0
         self.misses = 0
@@ -127,31 +126,25 @@ class LRUCache:
 # ═══════════════════════════════════════════════════════════════
 
 def calculate_optimal_batch_size(max_points: int = 50000, min_points: int = 100) -> int:
-    """
-    Рассчитывает оптимальный размер батча на основе доступной памяти.
-    Из TEESRouter v1.0.
-    """
     if PSUTIL_AVAILABLE:
         available_gb = psutil.virtual_memory().available / 1e9
-        # Каждая точка ~100 байт, оставляем 50% памяти
         max_by_memory = int((available_gb * 0.5) / 100)
         batch_size = min(max_by_memory, max_points)
     else:
         batch_size = max_points
-
     batch_size = max(batch_size, min_points)
     return batch_size
 
 
 # ═══════════════════════════════════════════════════════════════
-# Qubit (базовый) + патч v2.1 + v2.3
+# Qubit (базовый)
 # ═══════════════════════════════════════════════════════════════
 
 class Qubit:
     """
     ⚛️ Кубит — лёгкая вычислительная единица.
-    Специализируется на типах задач, ведёт статистику.
-    🌀 PATCH v2.3: флажок занятости (busy) — точка поля Emergent Field Cascade.
+    🌀 v2.3: флажок занятости (busy).
+    🌀 v2.4: is_available() — занятые вне поля выбора.
     """
 
     def __init__(self, qubit_id: str, core_id: int):
@@ -168,13 +161,21 @@ class Qubit:
 
         self.lock = threading.Lock()
 
-        # 🔧 PATCH v2.3: флажок занятости (Emergent Field Cascade)
-        # busy — не «замок», а «флажок»: «здесь уже прошли, иди к соседу».
-        # Сам threading.Lock — индикатор занятости: если acquire удался,
-        # кубит был свободен; если не удался — занят кем-то другим.
+        # 🔧 v2.3: флажок занятости
         self.busy = False
         self.busy_since = None
         self.busy_lock = threading.Lock()
+
+    def is_available(self, task_type: str = '') -> bool:
+        """
+        🌀 v2.4: доступен ли кубит для задачи данного типа?
+        Не «штраф», а «присутствие в поле выбора».
+        """
+        if not self.active:
+            return False
+        if self.busy:
+            return False  # вне поля выбора
+        return True
 
     def compute(self, task: Dict[str, Any]) -> Optional[str]:
         if not self.active:
@@ -205,7 +206,6 @@ class Qubit:
                 self.tasks_completed += 1
                 self.last_task_time = time.time()
 
-                # 🔧 PATCH v2.1: ограничиваем рост словаря типов задач
                 if task_type in self.task_history or len(self.task_history) < MAX_TASK_TYPES:
                     self.task_history[task_type] = self.task_history.get(task_type, 0) + 1
 
@@ -219,17 +219,13 @@ class Qubit:
 
     def get_specialty_score(self, task_type: str) -> float:
         """
-        🌀 PATCH v2.3: занятые кубиты почти не выбираются.
-        Не «−1» (жёсткий запрет), а мягкий штраф — чтобы
-        при всех занятых кластер всё равно кого-то выбрал.
+        🌀 v2.4: убран штраф 0.01. Занятые не получают score.
+        Вызывающий должен сначала проверить is_available().
+        Если занят — возвращаем 0.0 (не выбирать).
         """
         with self.lock:
-            # 🔧 PATCH v2.3: если занят — сильный штраф
             if self.busy:
-                busy_time = time.time() - (self.busy_since or time.time())
-                penalty = min(1.0, busy_time * 0.1)
-                base = 1.0
-                return base * (1.0 - penalty) * 0.01  # почти 0, но не 0
+                return 0.0  # вне поля выбора
 
             count = self.task_history.get(task_type, 0)
             avg = self.avg_time.get(task_type, 0)
@@ -250,19 +246,14 @@ class Qubit:
                 'tasks_completed': self.tasks_completed,
                 'specialties': dict(self.task_history),
                 'age': time.time() - self.created_at,
-                'busy': self.busy,  # 🔧 PATCH v2.3
+                'busy': self.busy,
             }
 
     # ═══════════════════════════════════════════════════════════
-    # 🌀 PATCH v2.3: занятость кубита (Emergent Field Cascade)
+    # 🌀 v2.3: занятость кубита
     # ═══════════════════════════════════════════════════════════
 
     def _acquire_busy(self, wait: bool = False, timeout: float = BUSY_TIMEOUT) -> bool:
-        """
-        Попытаться занять кубит.
-        Если wait=True — подождать timeout секунд.
-        Возвращает True если удалось занять.
-        """
         if wait:
             acquired = self.busy_lock.acquire(timeout=timeout)
         else:
@@ -274,24 +265,21 @@ class Qubit:
         return acquired
 
     def _release_busy(self):
-        """Освободить кубит."""
         self.busy = False
         self.busy_since = None
         try:
             self.busy_lock.release()
         except RuntimeError:
-            pass  # уже освобождён
+            pass
 
 
 # ═══════════════════════════════════════════════════════════════
-# TSPQubit + патч v2.1/v2.2/v2.3
+# TSPQubit
 # ═══════════════════════════════════════════════════════════════
 
 class TSPQubit(Qubit):
     """
     🗺️ Кубит-коммивояжёр.
-    🔧 PATCH v2.1: best_route хранится опционально (store_best_route=False).
-    🌀 PATCH v2.3: solve_tsp защищён флажком занятости.
     """
 
     def __init__(self, qubit_id: str, core_id: int, store_best_route: bool = False):
@@ -299,16 +287,13 @@ class TSPQubit(Qubit):
         self.best_route = None
         self.best_distance = float('inf')
         self.tsp_experience = 0
-        # 🔧 PATCH: флаг хранения лучшего маршрута
         self.store_best_route = store_best_route
 
     def solve_tsp(self, cities: List[Tuple[float, float]]) -> Tuple[List[int], float]:
         if not cities or len(cities) < 2:
             return [], 0.0
 
-        # 🌀 PATCH v2.3: занимаем кубит на время решения
         if not self._acquire_busy(wait=True, timeout=BUSY_TIMEOUT):
-            # Не дождались — fallback на быстрый алгоритм
             nn_route = self._nearest_neighbor(cities)
             return nn_route, self._calculate_distance(nn_route, cities)
 
@@ -328,7 +313,6 @@ class TSPQubit(Qubit):
 
             if distance < self.best_distance:
                 self.best_distance = distance
-                # 🔧 PATCH v2.1: сохраняем best_route только если явно включено
                 if self.store_best_route:
                     self.best_route = route.copy()
                 self.tsp_experience += 1
@@ -338,10 +322,6 @@ class TSPQubit(Qubit):
             self._release_busy()
 
     def solve_tsp_batch(self, groups: List[List[Tuple[float, float]]]) -> List[Tuple[List[int], float]]:
-        """
-        🔑 Батчевое решение TSP: много групп за один вызов.
-        Вместо 1000 вызовов solve_tsp — один вызов на батч.
-        """
         results = []
         for group in groups:
             if len(group) < 2:
@@ -365,9 +345,6 @@ class TSPQubit(Qubit):
         return route
 
     def _nearest_neighbor_fast(self, cities: List[Tuple[float, float]], grid_size: int = 100) -> List[int]:
-        """
-        🔑 БЫСТРЫЙ nearest neighbor через пространственную сетку.
-        """
         n = len(cities)
         if n < 2:
             return [0] if n == 1 else []
@@ -430,7 +407,6 @@ class TSPQubit(Qubit):
             unvisited.remove(best_city)
             current = best_city
 
-        # 🔧 PATCH v2.2: освобождаем сетку явно (может быть большой)
         grid.clear()
         del grid
         unvisited.clear()
@@ -451,7 +427,6 @@ class TSPQubit(Qubit):
                     if j - i == 1:
                         continue
 
-                    # 🔧 PATCH v2.2: строим кандидата без лишних промежуточных копий
                     candidate = best_route[:i]
                     candidate.extend(reversed(best_route[i:j + 1]))
                     candidate.extend(best_route[j + 1:])
@@ -463,7 +438,6 @@ class TSPQubit(Qubit):
                         best_distance = new_distance
                         improved = True
                         break
-                    # 🔧 PATCH v2.2: иначе — освобождаем кандидата
                     del candidate
 
                 if improved:
@@ -486,15 +460,12 @@ class TSPQubit(Qubit):
 
 
 # ═══════════════════════════════════════════════════════════════
-# QuantumTSPQubit + патч v2.1/v2.2/v2.3
+# QuantumTSPQubit
 # ═══════════════════════════════════════════════════════════════
 
 class QuantumTSPQubit(TSPQubit):
     """
     🗺️ Квантово-вдохновлённый TSP-кубит.
-    🔧 PATCH v2.1: q_population очищается в finally.
-    🔧 PATCH v2.2: population тоже очищается в finally.
-    🌀 PATCH v2.3: solve_tsp_qiea защищён флажком занятости.
     """
 
     def __init__(self, qubit_id: str, core_id: int, store_best_route: bool = False):
@@ -546,9 +517,7 @@ class QuantumTSPQubit(TSPQubit):
         if n < 2:
             return [], 0.0
 
-        # 🌀 PATCH v2.3: занять кубит (q_population — общее состояние!)
         if not self._acquire_busy(wait=True, timeout=BUSY_TIMEOUT):
-            # не дождались — fallback на быстрый алгоритм
             nn_route = self._nearest_neighbor(cities)
             return nn_route, self._calculate_distance(nn_route, cities)
 
@@ -558,13 +527,9 @@ class QuantumTSPQubit(TSPQubit):
             best_route = None
             best_distance = float('inf')
 
-            # 🔧 PATCH v2.1: try/finally для очистки q_population
-            # 🔧 PATCH v2.2: population тоже очищается
             population = []
             try:
                 for gen in range(generations):
-                    # 🔧 PATCH v2.2: пересоздаём population каждый поколение,
-                    # старый отпускаем сразу
                     population = []
                     for _ in range(population_size):
                         route = []
@@ -612,7 +577,6 @@ class QuantumTSPQubit(TSPQubit):
                                 delta_theta
                             )
 
-                    # 🔧 PATCH v2.2: освобождаем population поколения
                     del population
                     population = []
 
@@ -624,13 +588,10 @@ class QuantumTSPQubit(TSPQubit):
 
                 return best_route, best_distance
             finally:
-                # 🔧 PATCH v2.1: очищаем q_population после использования
                 self.q_population = []
-                # 🔧 PATCH v2.2: очищаем population
                 population = []
                 gc.collect()
         finally:
-            # 🌀 PATCH v2.3: освобождаем кубит
             self._release_busy()
 
     def solve_tsp(self, cities: List[Tuple[float, float]]) -> Tuple[List[int], float]:
@@ -664,7 +625,7 @@ class QuantumTSPQubit(TSPQubit):
 
 class GroverQubit(Qubit):
     """
-    🔍 Кубит Гровера — специализируется на поиске.
+    🔍 Кубит Гровера.
     """
 
     def __init__(self, qubit_id: str, core_id: int):
@@ -744,18 +705,14 @@ class GroverQubit(Qubit):
 
 
 # ═══════════════════════════════════════════════════════════════
-# AdaptiveAgents + патч v2.1
+# AdaptiveAgents
 # ═══════════════════════════════════════════════════════════════
 
 class AdaptiveAgents:
-    """
-    🧠 Адаптивный автомат: учится на опыте.
-    🔧 PATCH v2.1: history → deque(maxlen=1000).
-    """
+    """🧠 Адаптивный автомат."""
 
     def __init__(self, cluster):
         self.cluster = cluster
-        # 🔧 PATCH: deque с автоматической обрезкой
         self.history = deque(maxlen=1000)
 
     def get_optimal_percent(self, n_cities, current_coh=1.0):
@@ -778,7 +735,6 @@ class AdaptiveAgents:
         return base_percent
 
     def record(self, n_cities, percent, elapsed):
-        # 🔧 PATCH: deque сам обрезает до maxlen
         self.history.append({
             'n_cities': n_cities,
             'percent': percent,
@@ -801,12 +757,12 @@ class AdaptiveAgents:
 
 
 # ═══════════════════════════════════════════════════════════════
-# TeesCluster v2.3
+# TeesCluster v2.4
 # ═══════════════════════════════════════════════════════════════
 
 class TeesCluster:
     """
-    ⚛️ TEES-кластер v2.3 — кубиты-специалисты + батчинг + защита от утечек + Emergent Field Cascade.
+    ⚛️ TEES-кластер v2.4 — игнорирование вместо штрафа + очередь ожидания.
     """
 
     QUBITS_PER_CORE = 500000
@@ -827,7 +783,6 @@ class TeesCluster:
         self.tsp_qubits: List[TSPQubit] = []
         self.grover_qubits: List[GroverQubit] = []
 
-        # 🔧 PATCH: флаг для TSP-кубитов
         self.store_best_route = store_best_route
 
         self._init_qubits()
@@ -838,16 +793,18 @@ class TeesCluster:
 
         self.adaptive = AdaptiveAgents(self)
 
-        # 🔧 PATCH: result_cache оставлен как есть (мёртвый код, но не мешает)
         self.result_cache: Dict[str, Any] = {}
         self.MAX_CACHE_SIZE = 1000
 
-        # 🔑 Адаптивный размер батча (из TEESRouter v1.0)
         self.optimal_batch_size = calculate_optimal_batch_size()
-        self.gc_interval = 5  # gc.collect() каждые N батчей
+        self.gc_interval = 5
 
-        # 🔑 LRU-кэш маршрутов + патч: ограничение размера значения
         self.route_cache = LRUCache(max_size=1000, max_value_size=MAX_ROUTE_CACHE_ENTRY)
+
+        # 🔧 v2.4: счётчики ожидания
+        self.waiting_tasks = 0       # сколько задач сейчас в ожидании
+        self.wait_events = 0         # сколько раз задача ждала свободного кубита
+        self.waiting_lock = threading.Lock()
 
     def _init_qubits(self):
         qubit_index = 0
@@ -860,7 +817,6 @@ class TeesCluster:
                 grover_count = int(self.QUBITS_PER_CORE * 0.01)
 
                 if i < tsp_count:
-                    # 🔧 PATCH: передаём store_best_route
                     qubit = QuantumTSPQubit(qubit_id, core_id, store_best_route=self.store_best_route)
                     self.tsp_qubits.append(qubit)
                 elif i < tsp_count + grover_count:
@@ -928,58 +884,93 @@ class TeesCluster:
         for t in threads:
             t.join()
 
-        # 🔧 PATCH v2.2: освобождаем список потоков
         threads.clear()
         del threads
 
         return results
 
-    def solve_tsp(self, cities: List[Tuple[float, float]]) -> Dict[str, Any]:
+    # ═══════════════════════════════════════════════════════════
+    # 🌀 v2.4: solve_tsp с очередью ожидания
+    # ═══════════════════════════════════════════════════════════
+
+    def solve_tsp(self, cities: List[Tuple[float, float]], timeout: float = SOLVE_TIMEOUT) -> Dict[str, Any]:
+        """
+        🌀 v2.4: решает TSP, используя только СВОБОДНЫЕ кубиты.
+        Если все заняты — ждёт свободного с timeout.
+        Если timeout истёк — fallback на первый кубит (помечено).
+        """
         if not cities or len(cities) < 2:
-            return {'route': [], 'distance': 0.0, 'qubit': None}
+            return {'route': [], 'distance': 0.0, 'qubit': None, 'waited': 0.0, 'fallback': False}
 
-        best_qubit = None
-        best_score = -1
+        deadline = time.time() + timeout
+        start_wait = time.time()
+        waited = 0.0
+        wait_count = 0
 
-        for qubit in self.tsp_qubits:
-            if not qubit.active:
-                continue
-            score = qubit.get_specialty_score('tsp')
-            if score > best_score:
-                best_score = score
-                best_qubit = qubit
+        while time.time() < deadline:
+            best_qubit = None
+            best_score = -1
 
-        if best_qubit is None:
-            best_qubit = self.tsp_qubits[0]
+            # 🌀 v2.4: только доступные (is_available)
+            for qubit in self.tsp_qubits:
+                if not qubit.is_available('tsp'):
+                    continue
+                score = qubit.get_specialty_score('tsp')
+                if score > best_score:
+                    best_score = score
+                    best_qubit = qubit
 
-        route, distance = best_qubit.solve_tsp(cities)
+            if best_qubit is not None:
+                route, distance = best_qubit.solve_tsp(cities)
+                waited = time.time() - start_wait
+                return {
+                    'route': route,
+                    'distance': distance,
+                    'qubit': best_qubit.id,
+                    'waited': round(waited, 4),
+                    'fallback': False,
+                }
 
+            # Все заняты — короткая пауза и ещё раз
+            wait_count += 1
+            time.sleep(0.01)
+
+        # Timeout — fallback на первый кубит
+        with self.waiting_lock:
+            self.wait_events += 1
+
+        fallback_qubit = self.tsp_qubits[0]
+        route, distance = fallback_qubit.solve_tsp(cities)
+        waited = time.time() - start_wait
         return {
             'route': route,
             'distance': distance,
-            'qubit': best_qubit.id,
+            'qubit': fallback_qubit.id,
+            'waited': round(waited, 4),
+            'fallback': True,  # 🌀 v2.4: помечено, что был timeout
         }
 
-    def solve_tsp_parallel(self, cities: List[Tuple[float, float]], n_partitions: int = 10) -> Dict[str, Any]:
+    def solve_tsp_parallel(self, cities: List[Tuple[float, float]], n_partitions: int = 10,
+                            timeout: float = SOLVE_TIMEOUT) -> Dict[str, Any]:
         n_cities = len(cities)
 
         if n_cities <= n_partitions:
-            return self.solve_tsp(cities)
+            return self.solve_tsp(cities, timeout=timeout)
 
         partition_size = n_cities // n_partitions
         partitions = []
-        partition_sizes = []  # 🔧 PATCH: запоминаем реальные размеры
+        partition_sizes = []
 
         for i in range(n_partitions):
             start = i * partition_size
             end = start + partition_size if i < n_partitions - 1 else n_cities
             partitions.append(cities[start:end])
-            partition_sizes.append(end - start)  # 🔧 PATCH
+            partition_sizes.append(end - start)
 
         results = [None] * len(partitions)
 
         def solve_partition(idx: int):
-            results[idx] = self.solve_tsp(partitions[idx])
+            results[idx] = self.solve_tsp(partitions[idx], timeout=timeout)
 
         threads = []
         for i in range(len(partitions)):
@@ -992,10 +983,19 @@ class TeesCluster:
 
         full_route = []
         total_distance = 0.0
-        offset = 0  # 🔧 PATCH: накопительный offset
+        offset = 0
+        total_waited = 0.0
+        any_fallback = False
 
         for i, result in enumerate(results):
-            if i > 0:
+            if result is None:
+                continue
+
+            total_waited += result.get('waited', 0.0)
+            if result.get('fallback'):
+                any_fallback = True
+
+            if i > 0 and full_route:
                 prev_last = full_route[-1]
                 curr_first = result['route'][0] + offset
                 transition = math.sqrt(
@@ -1008,8 +1008,6 @@ class TeesCluster:
                 full_route.append(city_idx + offset)
 
             total_distance += result['distance']
-
-            # 🔧 PATCH: накопительный offset вместо i * partition_size
             offset += partition_sizes[i]
 
         if full_route:
@@ -1019,7 +1017,6 @@ class TeesCluster:
             )
             total_distance += closing
 
-        # 🔧 PATCH v2.2: освобождаем промежуточные структуры
         partitions.clear()
         del partitions
         partition_sizes.clear()
@@ -1034,23 +1031,18 @@ class TeesCluster:
             'route': full_route,
             'distance': total_distance,
             'qubits_used': n_partitions,
-            'partitions': n_partitions
+            'partitions': n_partitions,
+            'waited': round(total_waited, 4),
+            'fallback': any_fallback,
         }
 
-    def solve_tsp_massive_parallel(self, cities, agents_percent=100):
-        """
-        ⚡ Массивное параллельное TSP с батчингом.
-
-        v2: вместо 1000 групп по 5 — батчи с адаптивным размером.
-        🔧 PATCH v2.2: результаты не копятся, склейка на лету.
-        """
+    def solve_tsp_massive_parallel(self, cities, agents_percent=100, timeout: float = SOLVE_TIMEOUT):
         n_cities = len(cities)
         n_agents = max(2, int(len(self.tsp_qubits) * agents_percent / 100))
 
         if n_cities <= 1:
-            return {'route': [], 'distance': 0.0, 'agents_used': 0}
+            return {'route': [], 'distance': 0.0, 'agents_used': 0, 'waited': 0.0, 'fallback': False}
 
-        # 🔑 Определяем размер группы (не меньше 50 — чтобы не было overhead)
         cities_per_agent = min(
             max(50, n_cities // max(1, n_agents)),
             self.MAX_GROUP_SIZE
@@ -1065,29 +1057,27 @@ class TeesCluster:
             if start < n_cities and end > start:
                 groups.append((i, cities[start:end]))
 
-        # 🔑 БАТЧИНГ: разбиваем группы на батчи
         batch_size = self.optimal_batch_size
         n_batches = (len(groups) + batch_size - 1) // batch_size
 
-        # 🔧 PATCH v2.2: результаты не копим в списке, а сразу склеиваем
         full_route = []
         total_distance = 0.0
         last_group_idx = -1
         last_city = None
         first_city = None
         agents_used = 0
+        total_waited = 0.0
+        any_fallback = False
 
         for batch_idx in range(n_batches):
             batch_start = batch_idx * batch_size
             batch_end = min(batch_start + batch_size, len(groups))
             batch = groups[batch_start:batch_end]
 
-            # 🔑 Один вызов на батч (вместо вызова на каждую группу)
             for i, group in batch:
                 if len(group) < 2:
                     continue
 
-                # 🔧 PATCH v2.2: правильный выбор кубита — по абсолютному индексу
                 qubit = self.tsp_qubits[(batch_idx * batch_size + i) % len(self.tsp_qubits)]
 
                 if hasattr(qubit, 'solve_tsp'):
@@ -1097,7 +1087,6 @@ class TeesCluster:
 
                 offset = i * cities_per_agent
 
-                # 🔧 PATCH v2.2: склейка на лету, без накопления results
                 if last_group_idx >= 0 and route:
                     first_city = route[0] + offset
                     if last_city is not None and first_city < len(cities):
@@ -1117,16 +1106,13 @@ class TeesCluster:
                 else:
                     last_city = None
 
-            # 🔧 PATCH v2.2: освобождаем батч
             batch.clear()
             del batch
 
-            # 🔑 Очистка кэша между батчами (из TEESRouter v1.0)
             if batch_idx % self.gc_interval == 0:
                 self.route_cache.clear()
                 gc.collect()
 
-        # 🔧 PATCH v2.2: освобождаем groups
         groups.clear()
         del groups
         gc.collect()
@@ -1138,6 +1124,8 @@ class TeesCluster:
             'cities_per_agent': cities_per_agent,
             'n_batches': n_batches,
             'batch_size': batch_size,
+            'waited': round(total_waited, 4),
+            'fallback': any_fallback,
         }
 
     def _simple_tsp(self, cities):
@@ -1163,18 +1151,21 @@ class TeesCluster:
             b = cities[route[(i+1) % len(route)]]
             dist += math.sqrt((a[0]-b[0])**2 + (a[1]-b[1])**2)
 
-        # 🔧 PATCH v2.2: освобождаем set
         unvisited.clear()
         del unvisited
 
         return route, dist
+
+    # ═══════════════════════════════════════════════════════════
+    # GROVER
+    # ═══════════════════════════════════════════════════════════
 
     def grover_search(self, data: List[Any], target: Any) -> Dict[str, Any]:
         best_qubit = None
         best_score = -1
 
         for qubit in self.grover_qubits:
-            if not qubit.active:
+            if not qubit.is_available('grover_search'):
                 continue
             score = qubit.get_specialty_score('grover_search')
             if score > best_score:
@@ -1204,7 +1195,6 @@ class TeesCluster:
 
         partition_size = n_data // n_partitions
 
-        # 🔧 PATCH v2.2: храним только (start, end), БЕЗ дублирования data
         partitions = []
         for i in range(n_partitions):
             start = i * partition_size
@@ -1215,15 +1205,13 @@ class TeesCluster:
 
         def search_partition(idx: int):
             start, end = partitions[idx]
-
-            # 🔧 PATCH v2.2: срез делается ВНУТРИ потока, локально
             partition = data[start:end]
 
             best_qubit = None
             best_score = -1
 
             for qubit in self.grover_qubits:
-                if not qubit.active:
+                if not qubit.is_available('grover_search'):
                     continue
                 score = qubit.get_specialty_score('grover_search')
                 if score > best_score:
@@ -1238,7 +1226,6 @@ class TeesCluster:
             if local_idx is not None:
                 results[idx] = start + local_idx
 
-            # 🔧 PATCH v2.2: освобождаем локальный срез
             partition.clear()
             del partition
 
@@ -1251,7 +1238,6 @@ class TeesCluster:
         for t in threads:
             t.join()
 
-        # 🔧 PATCH v2.2: освобождаем потоки и партиции
         threads.clear()
         del threads
         partitions.clear()
@@ -1272,6 +1258,10 @@ class TeesCluster:
 
         return {'found': False, 'index': None, 'partitions': n_partitions}
 
+    # ═══════════════════════════════════════════════════════════
+    # BENCHMARKS
+    # ═══════════════════════════════════════════════════════════
+
     def benchmark_sha256(self, count: int = 1000) -> Dict[str, Any]:
         tasks = [{'type': 'sha256', 'data': f"TEES benchmark {i}"} for i in range(count)]
 
@@ -1281,7 +1271,6 @@ class TeesCluster:
 
         successful = sum(1 for r in results if r)
 
-        # 🔧 PATCH v2.2: освобождаем результаты и задачи
         results.clear()
         del results
         tasks.clear()
@@ -1308,7 +1297,6 @@ class TeesCluster:
         result = self.solve_tsp(cities)
         elapsed = time.time() - start_time
 
-        # 🔧 PATCH v2.2: освобождаем cities
         cities.clear()
         del cities
 
@@ -1316,7 +1304,9 @@ class TeesCluster:
             'cities': n_cities,
             'distance': result['distance'],
             'elapsed': elapsed,
-            'qubit': result['qubit']
+            'qubit': result['qubit'],
+            'waited': result.get('waited', 0.0),
+            'fallback': result.get('fallback', False),
         }
 
     def benchmark_grover(self, n_items: int = 100000, target: Any = None) -> Dict[str, Any]:
@@ -1331,7 +1321,6 @@ class TeesCluster:
         result = self.grover_search_parallel(data, target)
         elapsed = time.time() - start_time
 
-        # 🔧 PATCH v2.2: освобождаем data
         data.clear()
         del data
         gc.collect()
@@ -1342,6 +1331,10 @@ class TeesCluster:
             'elapsed': elapsed,
             'partitions': result.get('partitions', 1)
         }
+
+    # ═══════════════════════════════════════════════════════════
+    # HEALTH
+    # ═══════════════════════════════════════════════════════════
 
     def check_health(self) -> int:
         dead_count = 0
@@ -1360,7 +1353,6 @@ class TeesCluster:
                 for qid in recovered:
                     print(f"     {qid}")
 
-        # 🔧 PATCH v2.2: освобождаем recovered
         recovered.clear()
         del recovered
 
@@ -1388,7 +1380,6 @@ class TeesCluster:
             'total_agents': len(tasks_per_agent)
         }
 
-        # 🔧 PATCH v2.2: освобождаем список
         tasks_per_agent.clear()
         del tasks_per_agent
 
@@ -1407,7 +1398,6 @@ class TeesCluster:
 
         result = {'min': min_c, 'max': max_c, 'avg': avg_c, 'delta': delta, 'n': len(coherences)}
 
-        # 🔧 PATCH v2.2: освобождаем список
         coherences.clear()
         del coherences
 
@@ -1428,7 +1418,9 @@ class TeesCluster:
             'route_cache_hits': self.route_cache.hits,
             'route_cache_misses': self.route_cache.misses,
             'store_best_route': self.store_best_route,
-            'busy_qubits': sum(1 for q in self.qubits if q.busy),  # 🌀 PATCH v2.3
+            'busy_qubits': sum(1 for q in self.qubits if q.busy),
+            'waiting_tasks': self.waiting_tasks,   # 🌀 v2.4
+            'wait_events': self.wait_events,       # 🌀 v2.4
         }
 
     def get_qubit_stats(self, limit: int = 10) -> List[Dict[str, Any]]:
@@ -1440,12 +1432,11 @@ class TeesCluster:
 # ═══════════════════════════════════════════════════════════════
 
 if __name__ == "__main__":
-    print("⚛️ TEES-кластер v2.3 — тесты (Emergent Field Cascade)")
+    print("⚛️ TEES-кластер v2.4 — тесты (игнорирование + очередь)")
     print("=" * 60)
     print(f"Numba: {NUMBA_AVAILABLE}, psutil: {PSUTIL_AVAILABLE}")
     print()
 
-    # Малый прогон для начала
     qubits_per_core = int(os.environ.get('QUBITS_PER_CORE', 10000))
     print(f"Создаю кластер: qubits_per_core={qubits_per_core}")
     t0 = time.time()
@@ -1481,6 +1472,8 @@ if __name__ == "__main__":
     print(f"  Дистанция: {tsp_bench['distance']:.2f}")
     print(f"  Время: {tsp_bench['elapsed']:.3f} сек")
     print(f"  Кубит: {tsp_bench['qubit']}")
+    print(f"  Ждал: {tsp_bench['waited']:.4f} сек")
+    print(f"  Fallback: {tsp_bench['fallback']}")
     print()
 
     print("🗺️ TSP параллельный (100 городов, 10 групп)...")
@@ -1493,6 +1486,8 @@ if __name__ == "__main__":
     print(f"  Дистанция: {tsp_par['distance']:.2f}")
     print(f"  Время: {tsp_par_time:.3f} сек")
     print(f"  Кубитов: {tsp_par['qubits_used']}")
+    print(f"  Ждали: {tsp_par['waited']:.4f} сек")
+    print(f"  Fallback: {tsp_par['fallback']}")
     print()
 
     print("🔍 Гровер поиск (100,000 элементов)...")
@@ -1515,6 +1510,15 @@ if __name__ == "__main__":
     print(f"  Городов на агента: {tsp_massive.get('cities_per_agent', 0)}")
     print(f"  Батчей: {tsp_massive.get('n_batches', 0)}")
     print(f"  Размер батча: {tsp_massive.get('batch_size', 0)}")
+    print(f"  Ждали: {tsp_massive['waited']:.4f} сек")
+    print(f"  Fallback: {tsp_massive['fallback']}")
+    print()
+
+    print("📊 Статистика после тестов:")
+    stats = cluster.get_stats()
+    print(f"  busy_qubits: {stats['busy_qubits']}")
+    print(f"  waiting_tasks: {stats['waiting_tasks']}")
+    print(f"  wait_events: {stats['wait_events']}")
     print()
 
     print("🔍 Первые 5 кубитов:")

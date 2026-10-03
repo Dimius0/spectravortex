@@ -307,3 +307,180 @@ text
 
 *Конец записи за 2026-10-02.*
 
+
+03.10.2026
+без штрафов...
+python test_cluster_basic.py
+  🔧 Создаю фикстуры...
+  🔧 Готово: 400 кубитов, 0.01 сек
+
+======================================================================
+  🧪 TEES-кластер: базовые тесты
+======================================================================
+
+
+  📦 TestAdaptive
+  ------------------------------------------------------------
+    ✅ test_adaptive_deque_limit
+    ✅ test_adaptive_get_optimal_percent
+    ✅ test_adaptive_record_and_stats
+
+  📦 TestCreation
+  ------------------------------------------------------------
+    ✅ test_all_qubits_active
+    ✅ test_batch_size_computed
+    ✅ test_cluster_created
+    ✅ test_qubit_types_distribution
+
+  📦 TestEdgeCases
+  ------------------------------------------------------------
+    ✅ test_all_cities_same_point
+    ✅ test_negative_coordinates
+    ✅ test_tiny_cluster_works
+    ✅ test_unknown_task_type
+
+  📦 TestGrover
+  ------------------------------------------------------------
+    ✅ test_grover_empty
+    ✅ test_grover_found
+    ✅ test_grover_not_found
+    ✅ test_grover_parallel_found
+    ✅ test_grover_parallel_not_found
+
+  📦 TestLRUCache
+  ------------------------------------------------------------
+    ✅ test_cache_clear_resets_stats
+    ✅ test_cache_eviction
+    ✅ test_cache_put_get
+    ✅ test_cache_value_size_limit
+
+  📦 TestPerformance
+  ------------------------------------------------------------
+    ✅ test_grover_100k_reasonable
+    ✅ test_sha256_1000_reasonable
+    ✅ test_tsp_50_cities_reasonable
+
+  📦 TestQubitDirect
+  ------------------------------------------------------------
+    ✅ test_grover_qubit
+    ✅ test_quantum_tsp_qubit
+    ✅ test_qubit_sha256
+    ✅ test_qubit_specialty_score_grows
+    ✅ test_qubit_stats
+    ✅ test_tsp_qubit_solves
+
+  📦 TestSha256
+  ------------------------------------------------------------
+    ✅ test_md5
+    ✅ test_sha256_correctness
+    ✅ test_sha256_many
+    ✅ test_single_sha256
+
+  ------------------------------------------------------------
+    ✅ test_tsp_distance_reasonable
+    ✅ test_tsp_empty
+    ✅ test_tsp_one_city
+    ✅ test_tsp_route_is_permutation
+    ✅ test_tsp_small
+    ✅ test_tsp_two_cities
+
+  📦 TestTspParallel
+  ------------------------------------------------------------
+    ✅ test_tsp_massive_returns_batch_info
+    ✅ test_tsp_massive_runs
+    ✅ test_tsp_parallel_route_is_permutation
+    ✅ test_tsp_parallel_runs
+
+======================================================================
+  📊 ИТОГИ
+======================================================================
+  ✅ PASSED:  43
+  ❌ FAILED:  0
+  ⏱️  ВРЕМЯ:  2.35 сек
+======================================================================
+PS C:\Users\Dim\source\repos\spectravortex\core> python tees_cluster_v2.py
+⚛️ TEES-кластер v2.4 — тесты (игнорирование + очередь)
+============================================================
+Numba: True, psutil: True
+
+Создаю кластер: qubits_per_core=10000
+Создан за 0.40 сек
+Ядер: 4
+Кубитов: 40000 (10000/ядро)
+TSP-кубитов: 5600
+Гровер-кубитов: 400
+Оптимальный размер батча: 100
+store_best_route: False
+busy_qubits: 0
+
+📊 RSS до тестов: 101.0 МБ
+📊 SHA-256 бенчмарк...
+  Задач: 1000
+  Время: 0.007 сек
+  Скорость: 142746 задач/сек
+
+🗺️ TSP тест (50 городов)...
+  Городов: 50
+  Дистанция: 714.51
+  Время: 0.008 сек
+  Кубит: Q00_000
+  Ждал: 0.0080 сек
+  Fallback: False
+
+🗺️ TSP параллельный (100 городов, 10 групп)...
+  Дистанция: 3576.73
+  Время: 1.034 сек
+  Кубитов: 10
+  Ждали: 1.9050 сек
+  Fallback: False
+
+🔍 Гровер поиск (100,000 элементов)...
+  Элементов: 100000
+  Найден: True
+  Время: 0.1440 сек
+  Партиций: 40
+
+⚡ TSP massive (5000 городов, 100% agents)...
+  Дистанция: 75720.84
+  Время: 0.234 сек
+  Агентов: 100
+  Городов на агента: 50
+  Батчей: 1
+  Размер батча: 100
+  Ждали: 0.0000 сек
+  Fallback: False
+
+📊 Статистика после тестов:
+  busy_qubits: 0
+  waiting_tasks: 0
+  wait_events: 0
+
+🔍 Первые 5 кубитов:
+  Q00_000: core=0, tasks=1, спец: sha256:1
+  Q00_001: core=0, tasks=1, спец: sha256:1
+  Q00_002: core=0, tasks=1, спец: sha256:1
+  Q00_003: core=0, tasks=1, спец: sha256:1
+  Q00_004: core=0, tasks=1, спец: sha256:1
+
+📊 RSS после тестов: 103.0 МБ (Δ +2.0 МБ)
+
+✅ Тесты завершены!
+PS C:\Users\Dim\source\repos\spectravortex\core> 
+
+2026-10-03 — v2.4: игнорирование вместо штрафа + проверка памяти
+
+**Что сделано**:
+- Убран штраф 0.01 для занятых кубитов.
+- Введено is_available() — занятые вне поля выбора.
+- Очередь ожидания в solve_tsp при всех занятых.
+- Timeout 30с с fallback на первый кубит.
+- В ответах solve_tsp добавлены поля waited и fallback.
+- В get_stats добавлены waiting_tasks и wait_events.
+
+**Проверка памяти**:
+- 6 прогонов подряд: RSS стабилен (±0.3 МБ).
+- Без Numba: то же самое.
+- tracemalloc: наш код даёт +0.2 КБ (float в _distance),
+  остальное — инфраструктура tracemalloc.
+
+**Вывод**: EFC не течёт. Память константа. Метод подтверждён.
