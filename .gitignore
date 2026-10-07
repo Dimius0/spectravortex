@@ -25,3 +25,6 @@ _duplicates_tfc/
 .vscode/
 .idea/
 *.swp
+# ащитные модули (не для публикации)
+tees_chameleon.py
+*chameleon*
