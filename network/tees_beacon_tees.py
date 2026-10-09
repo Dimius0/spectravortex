@@ -14,6 +14,7 @@ import time
 import math
 import signal
 import sys
+import psutil
 from collections import deque
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
@@ -486,6 +487,9 @@ class Beacon:
         
         self.neighbors = []
         self.neighbors_lock = threading.Lock()
+        # 🔗 v2.7: реестр beacon_id → IP:port для маршрутизации
+        self.peers = {}  # beacon_id -> 'IP:port'
+        self.peers_lock = threading.Lock()
         self.adventure_map = []
         self.mempool = []
         self.mempool_lock = threading.Lock()
@@ -535,7 +539,24 @@ class Beacon:
         self.lock_file = Path.home() / '.tees_beacon.lock'
         self.healer = SelfHealingMesh(self)
         
-        self.cluster = TeesCluster(beacon=self, qubits_per_core=7500)
+        # 🔧 v2.6: адаптивное qubits_per_core по доступной RAM
+        # Класс-дефолт = 500_000. Бекон может переопределить.
+        # Формула: ~30% доступной RAM / 0.5 КБ на кубит / cores.
+        # Минимум 7500 (как было). Максимум 500_000.
+        try:
+            import psutil
+            available_gb = psutil.virtual_memory().available / (1024 ** 3)
+            cores = os.cpu_count() or 1
+            # 0.5 КБ на кубит — консервативно. 30% RAM.
+            max_qubits_total = int(available_gb * 1024 * 1024 * 0.3 / 0.5)
+            self.qubits_per_core = max(7500, min(500000, max_qubits_total // cores))
+            print(f"🧮 Кластер: {self.qubits_per_core} кубитов/ядро × {cores} ядер "
+                  f"(RAM: {available_gb:.2f} GB доступно)")
+        except Exception as e:
+            self.qubits_per_core = 7500
+            print(f"⚠️ Адаптивный расчёт не удался ({e}). Использую 7500.")
+
+        self.cluster = TeesCluster(beacon=self, qubits_per_core=self.qubits_per_core)
         self.astronomer = AstroModule(self)
         self.economy = TEESEconomy()
         self.economy_node_id = self.beacon_id
@@ -1203,6 +1224,11 @@ class Beacon:
         if t == 'beacon_hello':
             neighbor = f"{addr[0]}:{msg.get('port', addr[1])}"
             self._add_neighbor(neighbor)
+            # 🔗 v2.7: регистрируем beacon_id из hello
+            bid = msg.get('beacon_id', '')
+            if bid:
+                with self.peers_lock:
+                    self.peers[bid] = neighbor
             return {
                 'type': 'beacon_ack',
                 'beacon_id': self.beacon_id,
@@ -1301,6 +1327,12 @@ class Beacon:
                     self.healer.store_fragment(beacon_id, state_data)
                 sender_addr = f"{addr[0]}:{msg.get('port', addr[1])}"
                 self._add_neighbor(sender_addr)
+                # 🔗 v2.7: обновляем beacon_id → адрес
+                with self.peers_lock:
+                    self.peers[beacon_id] = sender_addr
+                # 🔗 v2.7: регистрируем beacon_id → адрес
+                with self.peers_lock:
+                    self.peers[beacon_id] = sender_addr
         
         elif t == 'fragment_share':
             lost_id = msg.get('beacon_id', '')
@@ -1333,7 +1365,136 @@ class Beacon:
                 print(f"💬 Чат от {from_portal[:12]}...: {chat_msg[:50]}")
                 return {'type': 'chat_ack', 'status': 'received'}
         
+        # 🔗 v2.7: MemoryExchange — запрос на заимствование памяти
+        elif t == 'memory_request':
+            from_beacon = msg.get('from_beacon', '')
+            to_beacon = msg.get('to_beacon', '')
+            n_qubits = msg.get('n_qubits', 0)
+            kind = msg.get('kind', 'tsp')
+            duration = msg.get('duration', 60)
+            
+            # Проверяем, что запрос адресован нам
+            if to_beacon and to_beacon != self.beacon_id:
+                return {'type': 'memory_deny', 'reason': 'not_for_me'}
+            
+            # Генерируем contract_id
+            contract_id = hashlib.sha256(
+                f"{self.beacon_id}:{from_beacon}:{n_qubits}:{time.time()}".encode()
+            ).hexdigest()[:16]
+            
+            # Пытаемся зарезервировать
+            reserved = self.cluster.reserve_qubits(n_qubits, kind, contract_id)
+            
+            if reserved:
+                # Авто-освобождение через duration секунд
+                threading.Timer(
+                    duration,
+                    lambda cid=contract_id: self.cluster.release_reservation(cid)
+                ).start()
+                
+                # Начисляем ресурс в экономике
+                if self.economy:
+                    try:
+                        self.economy.accrue(self, 'establish_connection')
+                    except Exception:
+                        pass
+                
+                print(f"  🔗 memory_grant: {len(reserved)} {kind} для {from_beacon[:8]}... "
+                      f"(contract={contract_id[:8]}..., {duration}с)")
+                
+                return {
+                    'type': 'memory_grant',
+                    'contract_id': contract_id,
+                    'granted': len(reserved),
+                    'kind': kind,
+                    'duration': duration,
+                    'beacon_id': self.beacon_id,
+                    'signature': tees_sign(
+                        f"{contract_id}:{from_beacon}:{len(reserved)}".encode(),
+                        self.init_seed
+                    ),
+                }
+            else:
+                available = self.cluster.available_qubits(kind)
+                print(f"  🔗 memory_deny: нет свободных {kind} для {from_beacon[:8]}...")
+                return {
+                    'type': 'memory_deny',
+                    'reason': 'no_free_qubits',
+                    'available': available,
+                    'kind': kind,
+                    'beacon_id': self.beacon_id,
+                }
+        
+        elif t == 'memory_release':
+            contract_id = msg.get('contract_id', '')
+            released = self.cluster.release_reservation(contract_id)
+            print(f"  🔗 memory_release: {released} кубитов (contract={contract_id[:8]}...)")
+            return {
+                'type': 'memory_release_ack',
+                'contract_id': contract_id,
+                'released': released,
+            }
+        
         return None
+
+    def request_memory_from_peer(self, target_beacon_id, n_qubits, kind='tsp', duration=60):
+        """
+        🔗 v2.7: Запросить память у соседа по beacon_id.
+        
+        Использует реестр self.peers (beacon_id → IP:port).
+        Если адрес не известен — возвращает ошибку.
+        
+        Возвращает dict: {'status': 'granted'|'denied'|'error'|'no_route', ...}
+        """
+        # 1. Найти адрес по beacon_id
+        with self.peers_lock:
+            target_addr = self.peers.get(target_beacon_id)
+        
+        if not target_addr:
+            return {
+                'status': 'no_route',
+                'reason': f'beacon_id {target_beacon_id[:8]}... не известен',
+            }
+        
+        # 2. Отправить запрос по TCP
+        sock = None
+        try:
+            host, port = target_addr.split(':')
+            port = int(port)
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.settimeout(5)
+            sock.connect((host, port))
+            
+            request = {
+                'type': 'memory_request',
+                'from_beacon': self.beacon_id,
+                'to_beacon': target_beacon_id,
+                'n_qubits': n_qubits,
+                'kind': kind,
+                'duration': duration,
+                'time': time.time(),
+            }
+            sock.send(json.dumps(request).encode())
+            
+            # 3. Получить ответ
+            resp_data = sock.recv(4096)
+            response = json.loads(resp_data.decode())
+            return response
+            
+        except socket.timeout:
+            return {'status': 'error', 'reason': 'timeout'}
+        except ConnectionRefusedError:
+            return {'status': 'error', 'reason': 'connection_refused'}
+        except json.JSONDecodeError:
+            return {'status': 'error', 'reason': 'bad_response'}
+        except Exception as e:
+            return {'status': 'error', 'reason': str(e)}
+        finally:
+            if sock:
+                try:
+                    sock.close()
+                except:
+                    pass    
     
     def _broadcast(self, msg):
         with self.neighbors_lock:
@@ -1757,6 +1918,39 @@ class Beacon:
                                 print(f"  ❌ Недостаточно ресурса (баланс: {self.get_power():.1f})")
                         except ValueError:
                             print("  ❌ Число нужно")
+
+                # 🔗 v2.7: MemoryExchange — занять память у соседа
+                elif action in ['занять', 'borrow']:
+                    if len(cmd) < 3:
+                        print("  🔗 Использование: занять <beacon_id> <n_qubits> [kind]")
+                        print("     Пример: занять 0357eddb0c8361bf 1000 tsp")
+                        print("     Также: соседи — посмотреть известные beacon_id")
+                    else:
+                        target = cmd[1]
+                        try:
+                            n = int(cmd[2])
+                            kind = cmd[3] if len(cmd) > 3 else 'tsp'
+                            print(f"  🔗 Запрос: {n} {kind} у {target[:16]}...")
+                            result = self.request_memory_from_peer(target, n, kind)
+                            
+                            if result.get('type') == 'memory_grant':
+                                cid = result.get('contract_id', '')
+                                granted = result.get('granted', 0)
+                                duration = result.get('duration', 60)
+                                print(f"  ✅ GRANT: {granted} {kind}")
+                                print(f"     contract={cid}")
+                                print(f"     duration={duration}с")
+                                print(f"     signature={result.get('signature', '')[:16]}...")
+                            elif result.get('type') == 'memory_deny':
+                                print(f"  ❌ DENY: {result.get('reason')}")
+                                print(f"     available: {result.get('available', 0)}")
+                            elif result.get('status') == 'no_route':
+                                print(f"  ⚠️ NO ROUTE: {result.get('reason')}")
+                                print(f"     Список известных: соседи")
+                            else:
+                                print(f"  ⚠️ Ответ: {result}")
+                        except ValueError:
+                            print("  ❌ N — число!")            
                 
                 elif action in ['симбиоз', 'symbiosis']:
                     if not self.neighbors:
@@ -1799,6 +1993,16 @@ class Beacon:
                         print(f"  👥 Соседей: {len(self.neighbors)}")
                         for n in self.neighbors[:10]:
                             print(f"     {n}")
+
+                elif action in ['пиры', 'peers']:
+                    with self.peers_lock:
+                        peers_copy = dict(self.peers)
+                    if not peers_copy:
+                        print("  🔗 Нет известных beacon_id")
+                    else:
+                        print(f"  🔗 Известно beacon_id: {len(peers_copy)}")
+                        for bid, addr in peers_copy.items():
+                            print(f"     {bid} → {addr}")            
                 
                 elif action in ['странник', 'stranger']:
                     q = ' '.join(cmd[1:]) or 'Как мир?'
@@ -2007,6 +2211,8 @@ class Beacon:
                 
                 p = urlparse(self.path).path
                 if p == '/beacon':
+                    with self.server.beacon.peers_lock:
+                        peers_snapshot = dict(self.server.beacon.peers)
                     self._json({
                         'beacon_id': self.server.beacon.beacon_id,
                         'portal': self.server.beacon.portal,
@@ -2014,12 +2220,13 @@ class Beacon:
                         'warmth': self.server.beacon.warmth,
                         'neighbors': len(self.server.beacon.neighbors),
                         'neighbors_list': self.server.beacon.neighbors[:10],
+                        'peers': peers_snapshot,
+                        'peers_count': len(peers_snapshot),
                         'map_blocks': len(self.server.beacon.adventure_map),
                         'mempool_size': len(self.server.beacon.mempool),
                         'blocks_mined': self.server.beacon.blocks_mined,
                         'ores_shared': self.server.beacon.ores_shared,
                         'symbiosis_count': len(self.server.beacon.symbiosis_connections),
-                        # 🔧 v2.5: состояние поля
                         'field_state': self.server.beacon.get_field_state(),
                     })
                 elif p == '/map':
