@@ -1385,6 +1385,175 @@ class TeesCluster:
 
         return result
 
+    # ═══════════════════════════════════════════════════════════
+    # 🔗 v2.7: MemoryExchange — резервирование кубитов под задачу
+    # ═══════════════════════════════════════════════════════════
+    
+    def available_qubits(self, kind: str = 'tsp') -> int:
+        """
+        🔗 v2.7: Сколько свободных кубитов сейчас?
+        
+        kind: 'tsp' | 'grover' | 'all'
+        """
+        if kind == 'tsp':
+            pool = self.tsp_qubits
+        elif kind == 'grover':
+            pool = self.grover_qubits
+        else:
+            pool = self.qubits
+        
+        count = 0
+        for q in pool:
+            if q.is_available(kind):
+                count += 1
+        return count
+    
+    def reserve_qubits(self, n: int, kind: str = 'tsp', 
+                       contract_id: str = None) -> List[Any]:
+        """
+        🔗 v2.7: Зарезервировать N кубитов под задачу.
+        
+        Возвращает список зарезервированных кубитов.
+        Если свободных меньше N — резервирует сколько есть.
+        
+        contract_id — идентификатор контракта (для освобождения).
+        """
+        if kind == 'tsp':
+            pool = self.tsp_qubits
+        elif kind == 'grover':
+            pool = self.grover_qubits
+        else:
+            pool = self.qubits
+        
+        reserved = []
+        for q in pool:
+            if len(reserved) >= n:
+                break
+            if q.is_available(kind):
+                if q._acquire_busy(wait=False):
+                    reserved.append(q)
+        
+        if contract_id and reserved:
+            if not hasattr(self, '_reservations'):
+                self._reservations = {}
+            self._reservations[contract_id] = {
+                'qubits': reserved,
+                'kind': kind,
+                'created': time.time(),
+            }
+        
+        return reserved
+    
+    def release_reservation(self, contract_id: str) -> int:
+        """
+        🔗 v2.7: Освободить все кубиты резервации.
+        
+        Возвращает число освобождённых кубитов.
+        """
+        if not hasattr(self, '_reservations'):
+            return 0
+        
+        reservation = self._reservations.pop(contract_id, None)
+        if not reservation:
+            return 0
+        
+        count = 0
+        for q in reservation['qubits']:
+            try:
+                q._release_busy()
+                count += 1
+            except Exception:
+                pass
+        
+        return count
+
+    def serialize_reservation(self, contract_id: str) -> Dict[str, Any]:
+        """
+        🔗 v2.7: Сериализовать резервацию для передачи по сети.
+        
+        Возвращает dict — только метаданные.
+        Кубиты НЕ передаются — они локальны.
+        Данные задачи НЕ передаются — приватность.
+        """
+        if not hasattr(self, '_reservations'):
+            return {}
+        
+        reservation = self._reservations.get(contract_id)
+        if not reservation:
+            return {}
+        
+        return {
+            'contract_id': contract_id,
+            'kind': reservation['kind'],
+            'count': len(reservation['qubits']),
+            'created': reservation['created'],
+        }
+    
+    def stats_reservations(self) -> Dict[str, Any]:
+        """
+        🔗 v2.7: Сводка по всем резервациям.
+        """
+        if not hasattr(self, '_reservations'):
+            return {'count': 0, 'total_qubits': 0, 'by_kind': {}}
+        
+        by_kind = {}
+        total = 0
+        for cid, res in self._reservations.items():
+            kind = res['kind']
+            n = len(res['qubits'])
+            total += n
+            by_kind[kind] = by_kind.get(kind, 0) + n
+        
+        return {
+            'count': len(self._reservations),
+            'total_qubits': total,
+            'by_kind': by_kind,
+        }    
+
+    def serialize_reservation(self, contract_id: str) -> Dict[str, Any]:
+        """
+        🔗 v2.7: Сериализовать резервацию для передачи по сети.
+        
+        Возвращает dict — только метаданные.
+        Кубиты НЕ передаются — они локальны.
+        """
+        if not hasattr(self, '_reservations'):
+            return {}
+        
+        reservation = self._reservations.get(contract_id)
+        if not reservation:
+            return {}
+        
+        return {
+            'contract_id': contract_id,
+            'kind': reservation['kind'],
+            'count': len(reservation['qubits']),
+            'created': reservation['created'],
+            # Анонимность: beacon_id узла, который владеет кубитами
+            # (заполняется беконом, не кластером)
+        }
+    
+    def stats_reservations(self) -> Dict[str, Any]:
+        """
+        🔗 v2.7: Сводка по всем резервациям.
+        """
+        if not hasattr(self, '_reservations'):
+            return {'count': 0, 'total_qubits': 0, 'by_kind': {}}
+        
+        by_kind = {}
+        total = 0
+        for cid, res in self._reservations.items():
+            kind = res['kind']
+            n = len(res['qubits'])
+            total += n
+            by_kind[kind] = by_kind.get(kind, 0) + n
+        
+        return {
+            'count': len(self._reservations),
+            'total_qubits': total,
+            'by_kind': by_kind,
+        }       
+
     def measure_internal_coherence(self):
         coherences = [q.coherence for q in self.qubits]
 
