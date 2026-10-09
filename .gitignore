@@ -28,3 +28,9 @@ _duplicates_tfc/
 # ащитные модули (не для публикации)
 tees_chameleon.py
 *chameleon*
+
+# TEES runtime state
+.tees_world_hash
+.wallet_self_hash
+.tees_*
+*.tees_hash
