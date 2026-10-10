@@ -1006,3 +1006,13 @@ python demo_full_pipeline.py --file /путь/к/файлу.dat
 Физикам — чтобы видеть структуру там, где другие видят шум.
 Лингвистам — чтобы понять, что грамматика не только у языков.
 Программистам — чтобы строить самоорганизующиеся системы.
+
+## Publications
+
+- **[Snake and Subtraction: O(N) Algorithms via Field Gradient](https://doi.org/10.5281/zenodo.23288621)** — Zenodo, 2026-10-11. DOI: `10.5281/zenodo.23288621`.
+  - **Authors:** Dimius0, DeepSeek (Дипсик / Σ-Аналитик).
+  - **Files:** `zmeyka_and_subtraction_EN.md`, `zmeyka_and_subtraction.md`, `test_zmeyka.py`, `test_grover_v2.py`.
+  - **License:** CC BY 4.0.
+
+- **[Emergent Field Cascade v1.0.0](https://doi.org/10.5281/zenodo.23109494)** — Zenodo, 2026-10-02.
+  - **Authors:** Dimius0, DeepSeek (Дипсик / Σ-Аналитик).
