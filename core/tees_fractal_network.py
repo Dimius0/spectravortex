@@ -1,0 +1,532 @@
+# tees_fractal_network.py
+# 🌀 Адаптивная фрактальная сеть TEES
+
+import time
+import math
+import threading
+from typing import List, Dict, Optional, Any
+from dataclasses import dataclass, field
+from tees_economy import TEESEconomy
+
+
+# ═══════════════════════════════════════
+# РЕСУРСНЫЕ ЛИМИТЫ (защита от свопа!)
+# ═══════════════════════════════════════
+
+MAX_RAM_USAGE = 0.8        # Верхний предел: 80% RAM
+MIN_FREE_RAM = 300         # Нижний резерв: 300 MB для ОС
+MIN_RESERVE = 200          # Запас перед пределом: 200 MB
+MAX_SWAP_USED = 500        # Максимум свопа: 100 MB (лучше 0!)
+
+
+@dataclass
+class Task:
+    """📦 Задача для фрактала."""
+    id: str
+    type: str = 'generic'
+    priority: int = 1
+    data: Any = None
+    created_at: float = field(default_factory=time.time)
+    status: str = 'pending'
+    transfer_depth: int = 0
+
+
+class Agent:
+    """⚛️ Простой агент — рабочая единица фрактала."""
+    def __init__(self, agent_id: str):
+        self.id = agent_id
+        self.busy = False
+        self.tasks_done = 0
+        self.coherence = 1.0
+    
+    def solve(self, task: Task):
+        """Решение задачи."""
+        self.busy = True
+        task.status = 'solving'
+        time.sleep(0.01 * task.priority)
+        task.status = 'done'
+        self.tasks_done += 1
+        self.busy = False
+
+
+class AgentPool:
+    """🔁 Пул агентов для переиспользования."""
+    def __init__(self, base_size: int = 3, max_agents: int = 100):
+        self.available: List[Agent] = []
+        self.busy: List[Agent] = []
+        self.base_size = base_size
+        self.max_agents = max_agents
+        self.total_created = 0
+        
+        for i in range(base_size):
+            self._create_agent()
+    
+    def _create_agent(self):
+        agent = Agent(f"agent_{self.total_created}")
+        self.total_created += 1
+        self.available.append(agent)
+        return agent
+    
+    def acquire(self) -> Optional[Agent]:
+        if self.available:
+            agent = self.available.pop()
+            self.busy.append(agent)
+            return agent
+        
+        if self.total_created < self.max_agents:
+            agent = self._create_agent()
+            self.busy.append(agent)
+            return agent
+        
+        return None
+    
+    def release(self, agent: Agent):
+        if agent in self.busy:
+            self.busy.remove(agent)
+            self.available.append(agent)
+    
+    def get_available_count(self) -> int:
+        return len(self.available)
+    
+    def shrink_to_base(self):
+        while len(self.available) > self.base_size:
+            self.available.pop()
+
+class TEESVortex:
+    """
+    🌪️ TEES-вихрь с эмерджентными порогами.
+    Константы выводятся из опыта, а не задаются жёстко!
+    """
+    def __init__(self):
+        self.size = 1.0
+        self.time_gradient = 1.0
+        self.state = 'ground'
+        self.phase = 0.0
+        self.time_ratios_history = []
+        self.state_energy = {'ground': 0.0, 'excited': 0.0, 'collapse': 0.0, 'emission': 0.0}
+    
+    def pass_through(self, task: Task, time_from: float, time_to: float):
+        """Задача проходит через вихрь. Пороги — эмерджентные!"""
+        ratio = time_to / time_from if time_from > 0 else 1.0
+        
+        # Обновляем историю
+        self.time_ratios_history.append(ratio)
+        if len(self.time_ratios_history) > 100:
+            self.time_ratios_history.pop(0)
+        
+        # Эмерджентные пороги из истории!
+        compression_threshold = self._derive_compression_threshold()
+        expansion_threshold = self._derive_expansion_threshold()
+        
+        # Выбираем состояние
+        if abs(ratio - 1.0) <= compression_threshold:
+            self._enter_ground(task)
+        elif abs(ratio - 1.0) <= expansion_threshold:
+            self._enter_excited(task, ratio)
+        else:
+            self._enter_collapse(task, ratio)
+        
+        return task
+    
+    def _derive_compression_threshold(self):
+        """Порог сжатия из статистики флуктуаций."""
+        if len(self.time_ratios_history) < 3:
+            return 0.2  # Начальная оценка
+        
+        ratios = self.time_ratios_history[-10:]
+        mean = sum(ratios) / len(ratios)
+        std = (sum((r - mean)**2 for r in ratios) / len(ratios)) ** 0.5
+        
+        return max(0.01, std)
+    
+    def _derive_expansion_threshold(self):
+        """Порог раздутия из максимального наблюдаемого."""
+        if len(self.time_ratios_history) < 5:
+            return 10.0  # Начальная оценка
+        
+        return max(self.time_ratios_history[-20:]) * 2
+    
+    def _enter_ground(self, task: Task):
+        """Основное состояние — равновесие."""
+        if self.state != 'ground':
+            print(f"  🌀 Вихрь в равновесии (ground)")
+        self.state = 'ground'
+        self.size = 1.0
+        self.time_gradient = 1.0
+        # Приоритет не меняется
+    
+    def _enter_excited(self, task: Task, ratio: float):
+        """Возбуждённое состояние — распухание."""
+        if self.state != 'excited':
+            print(f"  🌪️ Вихрь распух (возбуждён, градиент {ratio:.2f})")
+        self.state = 'excited'
+        self.size = math.sqrt(abs(ratio))
+        self.time_gradient = ratio
+        task.priority = min(10, int(task.priority * min(ratio, 2.0)))
+    
+    def _enter_collapse(self, task: Task, ratio: float = 1.0):
+        """Схлопывание + излучение в поле."""
+        if self.state != 'collapse':
+            print(f"  ⚛️ СХЛОПЫВАНИЕ! Излучение в поле!")
+        self.state = 'collapse'
+        self.size = 1.0 / ratio
+        self.time_gradient = 0.0
+        emitted = task.priority
+        task.data = {'original_priority': emitted}
+        task.priority = 0
+        # Излучение в поле
+        if not hasattr(self, 'field_energy'):
+            self.field_energy = 0.0
+        self.field_energy += emitted * 0.1
+    
+    def get_stats(self):
+        return {
+            'size': self.size,
+            'state': self.state,
+            'time_gradient': self.time_gradient,
+            'history_size': len(self.time_ratios_history),
+            'field_energy': getattr(self, 'field_energy', 0.0),
+        }
+
+class AdaptiveFractal:
+    """
+    🌀 Адаптивный фрактал с пулом агентов.
+    """
+    MAX_TRANSFER_DEPTH = 3
+    SHRINK_IDLE_TIME = 30
+    SHRINK_LOAD_THRESHOLD = 0.2
+    
+    def __init__(self, fractal_id: str, depth: int = 0, max_depth: int = 5):
+        self.id = fractal_id
+        self.depth = depth
+        self.max_depth = max_depth
+        # Время масштабируется фрактально: D = 2.5 (турбулентность!)
+        self.time_scale = depth ** (1/2.5) if depth > 0 else 1.0
+        self.vortex = TEESVortex()  # TEES-вихрь для переходов!
+        self.agent_pool = AgentPool(base_size=3, max_agents=10)
+        self.economy = None  # Подключается родителем!
+        self.resource_balance = 0.0  # Ресурс фрактала
+        self.sub_fractals: List['AdaptiveFractal'] = []
+        self.neighbors: List['AdaptiveFractal'] = []
+        self.task_queue: List[Task] = []
+        self.load = 0.0
+        self.created_at = time.time()
+        self.last_activity = time.time()
+        
+        self.metrics = {
+            'tasks_received': 0,
+            'tasks_completed': 0,
+            'tasks_transferred': 0,
+            'growth_events': 0,
+            'shrink_events': 0
+        }
+    
+    def receive_task(self, task: Task):
+        if task.transfer_depth > self.MAX_TRANSFER_DEPTH:
+            print(f"  ⚠️ Задача {task.id} достигла максимальной глубины передачи")
+            return
+        
+        self.task_queue.append(task)
+        self.metrics['tasks_received'] += 1
+        self.last_activity = time.time()
+        # НЕ запускаем обработку сразу — копим задачи!
+    
+    def _process_queue(self):
+        """Обработка очереди с ПАРАЛЛЕЛЬНЫМИ агентами!"""
+        active_threads = []
+        
+        while self.task_queue:
+            agent = self.agent_pool.acquire()
+            
+            if agent:
+                task = self.task_queue.pop(0)
+                thread = threading.Thread(
+                    target=self._solve_in_thread,
+                    args=(agent, task),
+                    daemon=True
+                )
+                thread.start()
+                active_threads.append(thread)
+            else:
+                if self.depth < self.max_depth:
+                    self._grow_deeper()
+                elif self.neighbors:
+                    self._request_neighbors()
+                else:
+                    break
+        
+        # Ждём завершения всех потоков!
+        for thread in active_threads:
+            thread.join()
+    
+    def _solve_in_thread(self, agent, task):
+        """Решение задачи в отдельном потоке."""
+        agent.solve(task)
+        self.agent_pool.release(agent)
+        self.metrics['tasks_completed'] += 1
+        # 💎 Зарабатываем ресурс!
+        if self.economy:
+            self.economy.accrue(self, 'solve_task')
+            self.resource_balance = self.economy.get_balance(self)
+        self.load = self._calc_load()
+    
+    def _calc_load(self) -> float:
+        total = self.agent_pool.total_created
+        available = self.agent_pool.get_available_count()
+        busy = max(0, total - available - len(self.agent_pool.busy))
+        
+        if total == 0:
+            return 0.0
+        
+        return min(1.0, max(0.0, busy / total))
+    
+    def can_grow(self):
+        """🛡️ Проверка: можно ли расти?"""
+        try:
+            import psutil
+            total_ram = psutil.virtual_memory().total / (1024 * 1024)
+            used_ram = psutil.virtual_memory().used / (1024 * 1024)
+            swap_used = psutil.swap_memory().used / (1024 * 1024)
+        except:
+            return True, "OK"
+        
+        if swap_used > MAX_SWAP_USED:
+            return False, f"Своп {swap_used:.0f} MB > {MAX_SWAP_USED} MB"
+        
+        max_allowed = total_ram * MAX_RAM_USAGE
+        if used_ram >= max_allowed:
+            return False, f"Предел {MAX_RAM_USAGE*100:.0f}%: {used_ram:.0f}/{max_allowed:.0f} MB"
+        
+        reserve = max_allowed - used_ram
+        if reserve < MIN_RESERVE:
+            return False, f"Мало запаса: {reserve:.0f} MB < {MIN_RESERVE} MB"
+        
+        return True, "OK"
+    
+    def _grow_deeper(self):
+        """Рост вглубь ТОЛЬКО если безопасно!"""
+        can, reason = self.can_grow()
+        if not can:
+            print(f"  ⛔ Нет роста: {reason}")
+            return
+        
+        new_sub = AdaptiveFractal(
+            f"{self.id}_sub{len(self.sub_fractals)}",
+            depth=self.depth + 1,
+            max_depth=self.max_depth
+        )
+        self.sub_fractals.append(new_sub)
+        self.metrics['growth_events'] += 1
+        
+        for agent in new_sub.agent_pool.available[:]:
+            new_sub.agent_pool.available.remove(agent)
+            self.agent_pool.available.append(agent)
+        
+        print(f"  🌀 Рост вглубь: {new_sub.id} (глубина {new_sub.depth}, агентов: {self.agent_pool.total_created})")
+
+        # 🌪️ Передаём задачи в субагента через TEES-вихрь!
+        if self.task_queue:
+            task = self.task_queue.pop(0)
+            task = self.vortex.pass_through(
+                task,
+                time_from=self.time_scale,
+                time_to=new_sub.time_scale
+            )
+            print(f"  🌪️ Задача {task.id} ушла вглубь через вихрь ({self.vortex.state})")
+            new_sub.receive_task(task)
+    
+    def _shrink_if_idle(self):
+        idle_time = time.time() - self.last_activity
+        
+        if self.load < self.SHRINK_LOAD_THRESHOLD and idle_time > self.SHRINK_IDLE_TIME:
+            for sub in self.sub_fractals:
+                sub._shrink_if_idle()
+            
+            self.sub_fractals = [
+                s for s in self.sub_fractals 
+                if s.agent_pool.get_available_count() > 0 or s.task_queue
+            ]
+            
+            self.agent_pool.shrink_to_base()
+            self.metrics['shrink_events'] += 1
+            print(f"  🔄 Сжатие: {self.id} вернулся к базовой форме")
+            self.last_activity = time.time()
+    
+    def connect(self, other: 'AdaptiveFractal'):
+        if other not in self.neighbors:
+            self.neighbors.append(other)
+        if self not in other.neighbors:
+            other.neighbors.append(self)
+    
+    def _request_neighbors(self):
+        for neighbor in self.neighbors:
+            if neighbor.load < 0.7 and self.task_queue:
+                task = self.task_queue.pop(0)
+                task.transfer_depth += 1
+                
+                # 🌪️ Пропускаем через TEES-вихрь!
+                # Время от нашего фрактала к соседнему
+                task = self.vortex.pass_through(
+                    task,
+                    time_from=self.time_scale,
+                    time_to=neighbor.time_scale
+                )
+                
+                self.metrics['tasks_transferred'] += 1
+                print(f"  🤝 Передача соседу {neighbor.id}: {task.id} (вихрь: {self.vortex.state})")
+                neighbor.receive_task(task)
+                break
+    
+    def get_all_agents_count(self) -> int:
+        total = self.agent_pool.total_created
+        for sub in self.sub_fractals:
+            total += sub.get_all_agents_count()
+        return total
+    
+    def get_stats(self):
+        return {
+            'id': self.id,
+            'depth': self.depth,
+            'agents': self.agent_pool.total_created,
+            'total_agents': self.get_all_agents_count(),
+            'load': self.load,
+            'queue': len(self.task_queue),
+            'sub_fractals': len(self.sub_fractals),
+            'neighbors': len(self.neighbors),
+            'metrics': self.metrics
+        }
+    
+    def __del__(self):
+        for neighbor in self.neighbors:
+            if self in neighbor.neighbors:
+                neighbor.neighbors.remove(self)
+        self.sub_fractals.clear()
+        self.agent_pool.available.clear()
+        self.agent_pool.busy.clear()
+
+
+if __name__ == "__main__":
+    print("🌀 TEES v2.2 — Глубина + Передача + Вихри!")
+    print("=" * 50)
+    
+    # Глубже!
+    fractal_a = AdaptiveFractal("A", max_depth=7)
+    fractal_b = AdaptiveFractal("B", max_depth=7)
+    fractal_c = AdaptiveFractal("C", max_depth=7)
+    # 💎 Подключаем общую экономику!
+    economy = TEESEconomy()
+    fractal_a.economy = economy
+    fractal_b.economy = economy
+    fractal_c.economy = economy
+    
+    # Все связаны!
+    fractal_a.connect(fractal_b)
+    fractal_b.connect(fractal_c)
+    fractal_c.connect(fractal_a)
+    
+    print(f"\n📊 Старт:")
+    print(f"  A: глубина 0, время {fractal_a.time_scale:.2f}, агентов: {fractal_a.agent_pool.total_created}")
+    
+    # ═══════════════════════════════
+    # ТЕСТ 1: ГЛУБИНА — растим вглубь!
+    # ═══════════════════════════════
+    print(f"\n📦 Раздаём задачи ВСЕМ фракталам!")
+    # A получает 500
+    for i in range(500):
+        task = Task(id=f"task_A_{i}", priority=10)
+        fractal_a.receive_task(task)
+    
+    # B получает 500
+    for i in range(500):
+        task = Task(id=f"task_B_{i}", priority=10)
+        fractal_b.receive_task(task)
+    
+    # C получает 500
+    for i in range(500):
+        task = Task(id=f"task_C_{i}", priority=10)
+        fractal_c.receive_task(task)
+    
+    start_time = time.time()
+    fractal_a._process_queue()
+    fractal_b._process_queue()
+    fractal_c._process_queue()
+    elapsed = time.time() - start_time
+    print(f"  ⏱️ Время: {elapsed:.2f} сек")
+    print(f"  A: {fractal_a.get_stats()}")
+    print(f"  Вихрь A: {fractal_a.vortex.get_stats()}")
+    
+    # ═══════════════════════════════
+    # ТЕСТ 2: ПЕРЕДАЧА — между фракталами!
+    # ═══════════════════════════════
+    print(f"\n🧪 ТЕСТ 2: Передача — 2000 задач, A переполнен!")
+    # Имитируем, что A на глубине 3 (время быстрее!)
+    fractal_a.time_scale = 3 ** (1/2.5)  # ~1.55
+    fractal_b.time_scale = 1.0
+    
+    for i in range(2000):
+        task = Task(id=f"transfer_{i}", priority=50)
+        fractal_a.receive_task(task)
+    
+    start_time = time.time()
+    fractal_a._process_queue()
+    fractal_b._process_queue()
+    fractal_c._process_queue()
+    elapsed = time.time() - start_time
+    print(f"  ⏱️ Время: {elapsed:.2f} сек")
+    print(f"  A: {fractal_a.get_stats()}")
+    print(f"  B: {fractal_b.get_stats()}")
+    print(f"  C: {fractal_c.get_stats()}")
+    print(f"  Вихрь A: {fractal_a.vortex.get_stats()}")
+    
+    # ═══════════════════════════════
+    # ТЕСТ 3: СИНГЛЕТ — принудительный прогон!
+    # ═══════════════════════════════
+    print(f"\n🧪 ТЕСТ 3: Схлопывание — принудительный прогон через вихрь!")
+    
+    # Сбрасываем историю вихря для чистого теста
+    fractal_a.vortex.time_ratios_history = []
+    
+    # Принудительно прогоняем задачу с ОГРОМНОЙ разницей времени!
+    collapse_task = Task(id="collapse_test", priority=100)
+    
+    print(f"  До: priority={collapse_task.priority}")
+    
+    result = fractal_a.vortex.pass_through(
+        collapse_task,
+        time_from=1.0,
+        time_to=100.0
+    )
+    
+    print(f"  После: priority={result.priority}")
+    print(f"  Данные: {result.data}")
+    print(f"  Вихрь: {fractal_a.vortex.get_stats()}")
+    
+    # ═══════════════════════════════
+    # ПРОВЕРКА ПОЛНОГО ЦИКЛА ВИХРЯ
+    # ═══════════════════════════════
+    print(f"\n🧪 ПОЛНЫЙ ЦИКЛ ВИХРЯ:")
+    
+    # 1. Сжатый (разница мала)
+    task1 = Task(id="cycle_1", priority=10)
+    fractal_a.vortex.pass_through(task1, time_from=1.0, time_to=1.1)
+    print(f"  Compressed: {fractal_a.vortex.state}")
+    
+    # 2. Раздутый (разница умеренная)
+    task2 = Task(id="cycle_2", priority=10)
+    fractal_a.vortex.pass_through(task2, time_from=1.0, time_to=5.0)
+    print(f"  Expanded: {fractal_a.vortex.state}")
+    
+    # 3. Синглет (разница огромная)
+    task3 = Task(id="cycle_3", priority=10)
+    fractal_a.vortex.pass_through(task3, time_from=1.0, time_to=100.0)
+    print(f"  Collapse (схлопывание): {fractal_a.vortex.state}")
+    
+    print(f"\n📊 ФИНАЛ:")
+    print(f"  Вихрь A: {fractal_a.vortex.get_stats()}")
+    print(f"\n💎 ЭКОНОМИКА:")
+    print(f"  Баланс A: {economy.get_balance(fractal_a):.1f}")
+    print(f"  Баланс B: {economy.get_balance(fractal_b):.1f}")
+    print(f"  Баланс C: {economy.get_balance(fractal_c):.1f}")
+    print(f"  Общая энергия: {economy.total_energy:.1f}")
+    print(f"  Жирок: {economy.fat_reserves:.1f}")
+    economy.verify_balance()
