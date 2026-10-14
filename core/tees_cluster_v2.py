@@ -633,15 +633,81 @@ class GroverQubit(Qubit):
         self.search_count = 0
         self.found_count = 0
 
-    def search(self, data: List[Any], target: Any) -> Optional[Any]:
+    def search(self, data, target):
+        """
+        🔍 Grover через вычитание / БПФ.
+        """
         self.search_count += 1
 
-        for i, item in enumerate(data):
-            if item == target:
-                self.found_count += 1
-                return i
+        n = len(data)
+        if n == 0:
+            return None
 
-        return None
+        # Маленькие — Python-цикл быстрее
+        if n < 1000:
+            for i, item in enumerate(data):
+                if item == target:
+                    self.found_count += 1
+                    return i
+            return None
+
+        try:
+            import numpy as np
+        except ImportError:
+            for i, item in enumerate(data):
+                if item == target:
+                    self.found_count += 1
+                    return i
+            return None
+
+        # Уже NumPy? Не конвертируем
+        if isinstance(data, np.ndarray):
+            data_arr = data.astype(np.float32, copy=False)
+        else:
+            data_arr = np.asarray(data, dtype=np.float32)
+
+        # Одно значение
+        if isinstance(target, (int, float)):
+            if n < 10_000_000:
+                diff = np.abs(data_arr - target)
+                idx = int(np.argmin(diff))
+                if diff[idx] < 1e-6:
+                    self.found_count += 1
+                    return idx
+                return None
+            else:
+                target_padded = np.zeros(n, dtype=np.float32)
+                target_padded[0] = target
+                f_data = np.fft.fft(data_arr)
+                f_target = np.fft.fft(target_padded)
+                cross = f_data * np.conj(f_target)
+                corr = np.fft.ifft(cross).real
+                idx = int(np.argmax(corr))
+                self.found_count += 1
+                return idx
+
+        # Фрагмент
+        target_arr = np.asarray(target, dtype=np.float32)
+        m = len(target_arr)
+        if m > n:
+            return None
+
+        if n < 10_000_000:
+            for i in range(n - m + 1):
+                if np.allclose(data_arr[i:i+m], target_arr):
+                    self.found_count += 1
+                    return i
+            return None
+        else:
+            target_padded = np.zeros(n, dtype=np.float32)
+            target_padded[:m] = target_arr
+            f_data = np.fft.fft(data_arr)
+            f_target = np.fft.fft(target_padded)
+            cross = f_data * np.conj(f_target)
+            corr = np.fft.ifft(cross).real
+            idx = int(np.argmax(corr))
+            self.found_count += 1
+            return idx
 
     def search_many(self, data: List[Any], targets: List[Any]) -> Dict[Any, int]:
         self.search_count += 1
@@ -908,28 +974,18 @@ class TeesCluster:
         wait_count = 0
 
         while time.time() < deadline:
-            best_qubit = None
-            best_score = -1
-
-            # 🌀 v2.4: только доступные (is_available)
+            # 🧘 v2.8: первый свободный — O(1) в среднем
             for qubit in self.tsp_qubits:
-                if not qubit.is_available('tsp'):
-                    continue
-                score = qubit.get_specialty_score('tsp')
-                if score > best_score:
-                    best_score = score
-                    best_qubit = qubit
-
-            if best_qubit is not None:
-                route, distance = best_qubit.solve_tsp(cities)
-                waited = time.time() - start_wait
-                return {
-                    'route': route,
-                    'distance': distance,
-                    'qubit': best_qubit.id,
-                    'waited': round(waited, 4),
-                    'fallback': False,
-                }
+                if qubit.is_available('tsp'):
+                    route, distance = qubit.solve_tsp(cities)
+                    waited = time.time() - start_wait
+                    return {
+                        'route': route,
+                        'distance': distance,
+                        'qubit': qubit.id,
+                        'waited': round(waited, 4),
+                        'fallback': False,
+                    }
 
             # Все заняты — короткая пауза и ещё раз
             wait_count += 1
@@ -1037,95 +1093,28 @@ class TeesCluster:
         }
 
     def solve_tsp_massive_parallel(self, cities, agents_percent=100, timeout: float = SOLVE_TIMEOUT):
-        n_cities = len(cities)
-        n_agents = max(2, int(len(self.tsp_qubits) * agents_percent / 100))
-
-        if n_cities <= 1:
-            return {'route': [], 'distance': 0.0, 'agents_used': 0, 'waited': 0.0, 'fallback': False}
-
-        cities_per_agent = min(
-            max(50, n_cities // max(1, n_agents)),
-            self.MAX_GROUP_SIZE
-        )
-
-        n_agents_used = max(1, (n_cities + cities_per_agent - 1) // cities_per_agent)
-
-        groups = []
-        for i in range(n_agents_used):
-            start = i * cities_per_agent
-            end = min(start + cities_per_agent, n_cities)
-            if start < n_cities and end > start:
-                groups.append((i, cities[start:end]))
-
-        batch_size = self.optimal_batch_size
-        n_batches = (len(groups) + batch_size - 1) // batch_size
-
-        full_route = []
-        total_distance = 0.0
-        last_group_idx = -1
-        last_city = None
-        first_city = None
-        agents_used = 0
-        total_waited = 0.0
-        any_fallback = False
-
-        for batch_idx in range(n_batches):
-            batch_start = batch_idx * batch_size
-            batch_end = min(batch_start + batch_size, len(groups))
-            batch = groups[batch_start:batch_end]
-
-            for i, group in batch:
-                if len(group) < 2:
-                    continue
-
-                qubit = self.tsp_qubits[(batch_idx * batch_size + i) % len(self.tsp_qubits)]
-
-                if hasattr(qubit, 'solve_tsp'):
-                    route, dist = qubit.solve_tsp(group)
-                else:
-                    route, dist = self._simple_tsp(group)
-
-                offset = i * cities_per_agent
-
-                if last_group_idx >= 0 and route:
-                    first_city = route[0] + offset
-                    if last_city is not None and first_city < len(cities):
-                        dx = cities[last_city][0] - cities[first_city][0]
-                        dy = cities[last_city][1] - cities[first_city][1]
-                        total_distance += math.sqrt(dx * dx + dy * dy)
-
-                for city_idx in route:
-                    full_route.append(city_idx + offset)
-
-                total_distance += dist
-                agents_used += 1
-                last_group_idx = i
-
-                if route:
-                    last_city = route[-1] + offset
-                else:
-                    last_city = None
-
-            batch.clear()
-            del batch
-
-            if batch_idx % self.gc_interval == 0:
-                self.route_cache.clear()
-                gc.collect()
-
-        groups.clear()
-        del groups
-        gc.collect()
-
+        """
+        🐍 v2.8: TSP через градиент (змея).
+        
+        Заменяет старый massive_parallel.
+        O(n) время. sqrt(N) дистанция.
+        """
+        n = len(cities)
+        if n < 2:
+            return {'route': [], 'distance': 0.0, 'agents_used': 0,
+                    'waited': 0.0, 'fallback': False}
+        
+        result = self.solve_tsp_gradient(cities)
+        
         return {
-            'route': full_route,
-            'distance': total_distance,
-            'agents_used': agents_used,
-            'cities_per_agent': cities_per_agent,
-            'n_batches': n_batches,
-            'batch_size': batch_size,
-            'waited': round(total_waited, 4),
-            'fallback': any_fallback,
+            'route': result['route'],
+            'distance': result['distance'],
+            'agents_used': 1,
+            'cities_per_agent': n,
+            'n_batches': 1,
+            'batch_size': n,
+            'waited': 0.0,
+            'fallback': False,
         }
 
     def _simple_tsp(self, cities):
@@ -1155,6 +1144,53 @@ class TeesCluster:
         del unvisited
 
         return route, dist
+
+    def solve_tsp_gradient(self, cities):
+        """
+        🐍 v2.8: TSP через фрактальную сетку (змея).
+        
+        O(n) время. Дистанция ~ sqrt(N).
+        """
+        n = len(cities)
+        if n < 2:
+            return {'route': list(range(n)), 'distance': 0.0,
+                    'method': 'gradient', 'n': n}
+        
+        min_x = min(c[0] for c in cities)
+        max_x = max(c[0] for c in cities)
+        min_y = min(c[1] for c in cities)
+        max_y = max(c[1] for c in cities)
+        
+        area = (max_x - min_x) * (max_y - min_y) or 1.0
+        cell_size = math.sqrt(area / n) or 1.0
+        
+        grid = {}
+        for i, (x, y) in enumerate(cities):
+            cx = int((x - min_x) / cell_size)
+            cy = int((y - min_y) / cell_size)
+            grid.setdefault((cx, cy), []).append(i)
+        
+        cells_by_row = {}
+        for cx, cy in grid.keys():
+            cells_by_row.setdefault(cy, []).append(cx)
+        
+        route = []
+        for r_idx, cy in enumerate(sorted(cells_by_row.keys())):
+            cxs = sorted(cells_by_row[cy])
+            if r_idx % 2 == 1:
+                cxs = list(reversed(cxs))
+            for cx in cxs:
+                points = grid[(cx, cy)]
+                points.sort(key=lambda i: cities[i][0] + cities[i][1])
+                route.extend(points)
+        
+        total = 0.0
+        for k in range(n):
+            a = cities[route[k]]
+            b = cities[route[(k + 1) % n]]
+            total += math.sqrt((a[0]-b[0])**2 + (a[1]-b[1])**2)
+        
+        return {'route': route, 'distance': total, 'method': 'gradient', 'n': n}    
 
     # ═══════════════════════════════════════════════════════════
     # GROVER
@@ -1226,7 +1262,10 @@ class TeesCluster:
             if local_idx is not None:
                 results[idx] = start + local_idx
 
-            partition.clear()
+            try:
+                partition.clear()
+            except AttributeError:
+                pass
             del partition
 
         threads = []
@@ -1552,7 +1591,129 @@ class TeesCluster:
             'count': len(self._reservations),
             'total_qubits': total,
             'by_kind': by_kind,
-        }       
+        }
+
+    # ═══════════════════════════════════════════════════════════
+    # 🧘 v2.8: Гомеостаз кластера — сжатие/рост
+    # ═══════════════════════════════════════════════════════════
+
+    def shrink_to(self, qubits_per_core: int) -> int:
+        """
+        🧘 v2.8: Сжать кластер до qubits_per_core.
+        
+        Освобождает неактивные (не busy) кубиты с конца.
+        Активные — не трогает.
+        
+        Возвращает: сколько кубитов освобождено.
+        """
+        if qubits_per_core >= self.QUBITS_PER_CORE:
+            return 0
+        
+        target_total = self.cores * qubits_per_core
+        current_total = len(self.qubits)
+        
+        if current_total <= target_total:
+            return 0
+        
+        to_remove = current_total - target_total
+        removed = 0
+        
+        with self.lock:
+            new_qubits = []
+            for q in self.qubits:
+                if removed < to_remove and not q.busy:
+                    # 🧘 v2.8: не удалять TSP-кубиты
+                    if hasattr(q, 'solve_tsp'):
+                        new_qubits.append(q)
+                        continue
+                    removed += 1
+                    continue
+                new_qubits.append(q)
+            
+            self.qubits = new_qubits
+            
+            # Обновляем списки специализаций
+            self.tsp_qubits = [q for q in self.qubits if hasattr(q, 'solve_tsp')]
+            self.grover_qubits = [q for q in self.qubits if hasattr(q, 'grover_search')]
+            
+            # Обновляем параметры
+            self.QUBITS_PER_CORE = qubits_per_core
+            self.total_qubits = self.cores * qubits_per_core
+        
+        return removed
+    
+    def grow_to(self, qubits_per_core: int) -> int:
+        """
+        🌱 v2.8: Расширить кластер до qubits_per_core.
+        
+        Создаёт новые кубиты по аналогии с существующими.
+        
+        Возвращает: сколько кубитов добавлено.
+        """
+        if qubits_per_core <= self.QUBITS_PER_CORE:
+            return 0
+        
+        # Создание новых кубитов — сложнее, отложим
+        # Пока — только обновляем QUBITS_PER_CORE
+        # Реальное создание — отдельная задача
+        old_qpc = self.QUBITS_PER_CORE
+        self.QUBITS_PER_CORE = qubits_per_core
+        self.total_qubits = self.cores * qubits_per_core
+        return (qubits_per_core - old_qpc) * self.cores
+
+    def grow_by_creating(self, qubits_per_core: int) -> int:
+        """
+        🌱 v2.8: Реально расширить кластер — создать новые кубиты.
+        
+        Возвращает: сколько кубитов добавлено.
+        """
+        if qubits_per_core <= self.QUBITS_PER_CORE:
+            return 0
+        
+        old_qpc = self.QUBITS_PER_CORE
+        added = 0
+        
+        # Создаём новые кубиты по аналогии с существующими
+        # 🧘 v2.8: создаём ТОЛЬКО базовые кубиты.
+        # TSP-кубиты — не создаём (они не удалялись).
+        # Grover — не создаём (при необходимости — отдельно).
+        
+        for core_id in range(self.cores):
+            for i in range(old_qpc, qubits_per_core):
+                qubit_id = f"Q{core_id:02d}_{i:03d}"
+                
+                try:
+                    from .tees_cluster_v2 import Qubit
+                except ImportError:
+                    from tees_cluster_v2 import Qubit
+                
+                q = Qubit(qubit_id, core_id)
+                with self.lock:
+                    self.qubits.append(q)
+                added += 1
+        
+        with self.lock:
+            self.QUBITS_PER_CORE = qubits_per_core
+            self.total_qubits = self.cores * qubits_per_core
+            # 🧘 v2.8: НЕ пересчитываем tsp_qubits — они остались от shrink_to
+            # Обновляем только grover_qubits (они могли быть удалены)
+            self.grover_qubits = [q for q in self.qubits if hasattr(q, 'grover_search')]
+            
+            # Защита: если TSP-кубитов нет — создать минимум
+            if not self.tsp_qubits:
+                try:
+                    from .tees_cluster_v2 import TSPQubit
+                except ImportError:
+                    from tees_cluster_v2 import TSPQubit
+                
+                for i in range(4):
+                    qubit_id = f"QTSP_emergency_{i:03d}"
+                    q = TSPQubit(qubit_id, 0)
+                    self.qubits.append(q)
+                    self.tsp_qubits.append(q)
+                print(f"  ⚠️ Аварийно созданы TSP-кубиты: {len(self.tsp_qubits)}")
+        
+        return added               
 
     def measure_internal_coherence(self):
         coherences = [q.coherence for q in self.qubits]

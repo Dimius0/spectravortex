@@ -13,11 +13,31 @@ from tees_economy import TEESEconomy
 # РЕСУРСНЫЕ ЛИМИТЫ (защита от свопа!)
 # ═══════════════════════════════════════
 
+import os
+
+# ═══════════════════════════════════════
+# АДАПТИВНЫЕ ПОРОГИ (от доступной RAM)
+# ═══════════════════════════════════════
+
+def _get_adaptive_thresholds():
+    """Пороги — от свободной RAM. Адаптивно в моменте."""
+    try:
+        import psutil
+        total_ram = psutil.virtual_memory().total / (1024 * 1024)
+        free_ram = psutil.virtual_memory().available / (1024 * 1024)
+    except:
+        total_ram = 4096
+        free_ram = 1000
+    
+    min_reserve = max(30, int(free_ram * 0.05))
+    max_swap = max(500, int(total_ram * 0.3))
+    return min_reserve, max_swap
+
+MIN_RESERVE, MAX_SWAP_USED = _get_adaptive_thresholds()
+
+
 MAX_RAM_USAGE = 0.8        # Верхний предел: 80% RAM
 MIN_FREE_RAM = 300         # Нижний резерв: 300 MB для ОС
-MIN_RESERVE = 200          # Запас перед пределом: 200 MB
-MAX_SWAP_USED = 500        # Максимум свопа: 100 MB (лучше 0!)
-
 
 @dataclass
 class Task:
@@ -105,6 +125,18 @@ class TEESVortex:
         self.time_ratios_history = []
         self.state_energy = {'ground': 0.0, 'excited': 0.0, 'collapse': 0.0, 'emission': 0.0}
     
+        # Ёмкости (адаптивные границы)
+        self.priority_max = 10
+        self.ratio_max = 2.0
+        self.energy_rate = 0.1
+        
+        # Бигармонические условия
+        self.psi = 1.0
+        self.dpsi_dn = 0.0
+        self.d2psi_dn2 = 0.0
+        self.d3psi_dn3 = 0.0
+        self.field_energy = 0.0
+    
     def pass_through(self, task: Task, time_from: float, time_to: float):
         """Задача проходит через вихрь. Пороги — эмерджентные!"""
         ratio = time_to / time_from if time_from > 0 else 1.0
@@ -156,16 +188,29 @@ class TEESVortex:
         # Приоритет не меняется
     
     def _enter_excited(self, task: Task, ratio: float):
-        """Возбуждённое состояние — распухание."""
+        """∂ψ/∂n — нормальная производная (граничное условие 2)."""
         if self.state != 'excited':
             print(f"  🌪️ Вихрь распух (возбуждён, градиент {ratio:.2f})")
         self.state = 'excited'
         self.size = math.sqrt(abs(ratio))
         self.time_gradient = ratio
-        task.priority = min(10, int(task.priority * min(ratio, 2.0)))
+        
+        # Адаптивно: priority_max — от ёмкости
+        priority_max = getattr(self, 'priority_max', 10)
+        ratio_max = getattr(self, 'ratio_max', 2.0)
+        task.priority = min(
+            priority_max,
+            int(task.priority * min(ratio, ratio_max))
+        )
+        
+        self.psi = 1.0
+        self.dpsi_dn = ratio
+        self.d2psi_dn2 = 0.0
+        self.d3psi_dn3 = 0.0
     
     def _enter_collapse(self, task: Task, ratio: float = 1.0):
-        """Схлопывание + излучение в поле."""
+        """∂²ψ/∂n² — вторая производная (граничное условие 3).
+        + emission — ∂³ψ/∂n³ (граничное условие 4)."""
         if self.state != 'collapse':
             print(f"  ⚛️ СХЛОПЫВАНИЕ! Излучение в поле!")
         self.state = 'collapse'
@@ -174,10 +219,20 @@ class TEESVortex:
         emitted = task.priority
         task.data = {'original_priority': emitted}
         task.priority = 0
-        # Излучение в поле
+        
         if not hasattr(self, 'field_energy'):
             self.field_energy = 0.0
-        self.field_energy += emitted * 0.1
+        
+        # Адаптивно: energy_rate — от ёмкости
+        energy_rate = getattr(self, 'energy_rate', 0.1)
+        self.field_energy += emitted * energy_rate
+        
+        self.psi = 1.0
+        self.dpsi_dn = 0.0
+        self.d2psi_dn2 = ratio
+        self.d3psi_dn3 = emitted
+        # Возврат в ground
+        self._enter_ground(task)
     
     def get_stats(self):
         return {
@@ -186,6 +241,10 @@ class TEESVortex:
             'time_gradient': self.time_gradient,
             'history_size': len(self.time_ratios_history),
             'field_energy': getattr(self, 'field_energy', 0.0),
+            'psi': getattr(self, 'psi', 0.0),
+            'dpsi_dn': getattr(self, 'dpsi_dn', 0.0),
+            'd2psi_dn2': getattr(self, 'd2psi_dn2', 0.0),
+            'd3psi_dn3': getattr(self, 'd3psi_dn3', 0.0),
         }
 
 class AdaptiveFractal:
@@ -505,6 +564,15 @@ if __name__ == "__main__":
     # ПРОВЕРКА ПОЛНОГО ЦИКЛА ВИХРЯ
     # ═══════════════════════════════
     print(f"\n🧪 ПОЛНЫЙ ЦИКЛ ВИХРЯ:")
+
+    print(f"\n🧪 ПРОВЕРКА ЗАМКНУТОСТИ:")
+    task_test = Task(id="closure_test", priority=10)
+
+    # Цикл 5 раз
+    for i in range(5):
+        v = fractal_a.vortex
+        v.pass_through(task_test, time_from=1.0, time_to=100.0)
+        print(f"  Цикл {i+1}: state={v.state}, field_energy={v.field_energy:.2f}")
     
     # 1. Сжатый (разница мала)
     task1 = Task(id="cycle_1", priority=10)

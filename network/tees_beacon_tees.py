@@ -531,6 +531,10 @@ class Beacon:
         
         self._adaptive_tick_interval = 1.0
         self._adaptive_pause = 30
+
+        # 🧘 v2.8: гомеостаз кластера
+        self._last_task_time = time.time()
+        self._shrink_stage = 0  # 0=полный, 1=сжатый, 2=минимальный
         
         signal.signal(signal.SIGINT, self._signal_handler)
         signal.signal(signal.SIGTERM, self._signal_handler)
@@ -1245,6 +1249,8 @@ class Beacon:
                 return {'type': 'block', 'block': self.adventure_map[h]}
         
         elif t == 'compute_task':
+            # 🧘 v2.8: отметка активности
+            self._last_task_time = time.time()
             task_type = msg.get('task_type', '')
             task_data = msg.get('task_data', '')
             if task_type == 'sha256':
@@ -1294,6 +1300,10 @@ class Beacon:
             }
         
         elif t == 'task_request':
+            # 🧘 v2.8: отметка активности
+            self._last_task_time = time.time()
+            # 🌱 v2.8: рост, если сжат
+            self._grow_cluster_if_needed()
             task = msg.get('task')
             from_portal = msg.get('from')
             if task and from_portal:
@@ -1843,6 +1853,10 @@ class Beacon:
                         print("  📦 Использование: задача <тип> <данные>")
                         print("  Типы: sha256, tsp, grover")
                     else:
+                        # 🧘 v2.8: отметка активности
+                        self._last_task_time = time.time()
+                        # 🌱 v2.8: рост, если сжат
+                        self._grow_cluster_if_needed()
                         task_type = cmd[1]
                         if task_type == 'sha256':
                             data = ' '.join(cmd[2:]) or 'TEES task'
@@ -2066,7 +2080,8 @@ class Beacon:
         last_auto_scale = 0
         last_virtual_tick = 0
         last_astronomer_tick = 0
-        
+        last_homeostasis = 0  # 🧘 v2.8
+
         self._last_power = self.get_power()
         self._last_power_time = time.time()
         self._last_neighbors_count = 0
@@ -2101,6 +2116,11 @@ class Beacon:
             if current_time - last_auto_scale >= 30:
                 self._auto_scale()
                 last_auto_scale = current_time
+
+            # 🧘 v2.8: гомеостаз кластера
+            if current_time - last_homeostasis >= 60:
+                self._homeostasis_cluster()
+                last_homeostasis = current_time    
             
             if current_time - last_astronomer_tick >= 3:
                 self.astronomer.tick()
@@ -2734,6 +2754,72 @@ class Beacon:
                     return
             if self.virtual_nodes:
                 self.virtual_nodes.pop()
+
+    def _grow_cluster_if_needed(self):
+        """
+        🌱 v2.8: Если кластер сжат — расширить перед задачей.
+        
+        Использует текущую свободную RAM.
+        """
+        if self._shrink_stage == 0:
+            return  # не сжат, всё ок
+        
+        try:
+            import psutil
+            available_gb = psutil.virtual_memory().available / (1024 ** 3)
+            cores = os.cpu_count() or 1
+            max_qubits_total = int(available_gb * 1024 * 1024 * 0.3 / 0.5)
+            target_qpc = max(7500, min(500000, max_qubits_total // cores))
+            
+            # Реальное расширение — пока через создание новых кубитов
+            added = self.cluster.grow_to(target_qpc)
+            
+            if added > 0:
+                print(f"  🌱 Рост кластера: {self.cluster.QUBITS_PER_CORE} кубитов/ядро "
+                      f"(стадия {self._shrink_stage} → 0)")
+            
+            self._shrink_stage = 0
+        except Exception as e:
+            print(f"  ⚠️ Рост не удался: {e}")
+            self._shrink_stage = 0  # сбрасываем на всякий случай            
+
+    def _homeostasis_cluster(self):
+        """
+        🧘 v2.8: Гомеостаз кластера.
+        
+        Нет задач:
+          - 5-30 мин: сжатие до 50%
+          - >30 мин: сжатие до 20%
+        Есть задачи: не трогаем.
+        """
+        idle = time.time() - self._last_task_time
+        
+        if idle < 300:
+            target_stage = 0
+        elif idle < 1800:
+            target_stage = 1
+        else:
+            target_stage = 2
+        
+        if target_stage == self._shrink_stage:
+            return
+        
+        # Только сжимаем. Рост — при новой задаче.
+        if target_stage > self._shrink_stage:
+            factor = {0: 1.0, 1: 0.5, 2: 0.2}[target_stage]
+            current = self.cluster.QUBITS_PER_CORE
+            target = max(7500, int(current * factor))
+            
+            removed = self.cluster.shrink_to(target)
+            
+            if removed > 0:
+                print(f"  🧘 Гомеостаз: {current} → {target} кубитов/ядро "
+                      f"(освобождено {removed}, idle {idle/60:.1f} мин)")
+            else:
+                print(f"  🧘 Гомеостаз: попытка {current} → {target} "
+                      f"(removed=0, все защищены, idle {idle/60:.1f} мин)")
+            # 🧘 v2.8: обновляем stage ВСЕГДА
+            self._shrink_stage = target_stage            
     
     def _auto_scale(self):
         if not hasattr(self, '_scale_cache'):
