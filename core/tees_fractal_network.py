@@ -7,6 +7,7 @@ import threading
 from typing import List, Dict, Optional, Any
 from dataclasses import dataclass, field
 from tees_economy import TEESEconomy
+from tees_skill_index import SkillIndex
 
 
 # ═══════════════════════════════════════
@@ -323,6 +324,9 @@ class AdaptiveFractal:
         self.load = 0.0
         self.created_at = time.time()
         self.last_activity = time.time()
+
+        # 🧠 v2.9: файл индексов — сформированный навык
+        self.skill_index = SkillIndex(path=f"~/.tees_skill_index_{fractal_id}.json")
         
         self.metrics = {
             'tasks_received': 0,
@@ -390,6 +394,45 @@ class AdaptiveFractal:
             return 0.0
         
         return min(1.0, max(0.0, busy / total))
+    
+    def _choose_mode(self, task: Task) -> Dict[str, Any]:
+        """
+        🧠 v2.9: Три режима — рефлекс, обучение, навык.
+        
+        1. Навык — если есть индекс (захардкожено).
+        2. Рефлекс — если срочно (priority >= 100).
+        3. Обучение — иначе (адаптив).
+        """
+        task_dict = {'type': task.type, 'n_items': task.priority}
+        
+        # 1. Навык — сформированный
+        skill = self.skill_index.get(task_dict)
+        if skill:
+            return {
+                'mode': 'skill',
+                'action': skill['action'],
+            }
+        
+        # 2. Рефлекс — быстро, без адаптива
+        if task.priority >= 100:
+            return {
+                'mode': 'reflex',
+                'action': {
+                    'cell_size_factor': 2.0,
+                    'threads': 1,
+                    'bypass_excited': True,
+                },
+            }
+        
+        # 3. Обучение — точно, с адаптивом
+        return {
+            'mode': 'learn',
+            'action': {
+                'cell_size_factor': 1.0,
+                'threads': min(4, os.cpu_count() or 1),
+                'bypass_excited': False,
+            },
+        }
     
     def can_grow(self):
         """🛡️ Проверка: можно ли расти?"""
