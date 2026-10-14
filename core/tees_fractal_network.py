@@ -129,6 +129,10 @@ class TEESVortex:
         self.priority_max = 10
         self.ratio_max = 2.0
         self.energy_rate = 0.1
+
+        # Пределы сжатия/расширения
+        self.size_min = 0.1      # упругая твёрдость
+        self.size_max = 10.0     # топологическая замкнутость
         
         # Бигармонические условия
         self.psi = 1.0
@@ -210,12 +214,58 @@ class TEESVortex:
     
     def _enter_collapse(self, task: Task, ratio: float = 1.0):
         """∂²ψ/∂n² — вторая производная (граничное условие 3).
-        + emission — ∂³ψ/∂n³ (граничное условие 4)."""
+        + emission — ∂³ψ/∂n³ (граничное условие 4).
+        + отскок — упругое расширение."""
         if self.state != 'collapse':
             print(f"  ⚛️ СХЛОПЫВАНИЕ! Излучение в поле!")
         self.state = 'collapse'
         self.size = 1.0 / ratio
         self.time_gradient = 0.0
+        
+        self.psi = 1.0
+        self.dpsi_dn = 0.0
+        self.d2psi_dn2 = ratio
+        self.d3psi_dn3 = 0.0
+        
+        # Ёмкость: переполнение (проверяем ПЕРВЫМ — главное условие)
+        if ratio > self.ratio_max:
+            self._enter_emission(task)
+            return
+        
+        # Ёмкость: предел сжатия (упругая твёрдость)
+        if self.size < self.size_min:
+            self.size = self.size_min
+            self._enter_rebound(task)
+            return
+        
+        # Обычное схлопывание → ground
+        self._enter_ground(task)
+
+    def _enter_rebound(self, task: Task):
+        """Отскок — упругое расширение после сжатия."""
+        if self.state != 'отскок':
+            print(f"  🔄 ОТСКОК! Упругое расширение.")
+        self.state = 'отскок'
+        
+        # Упругое расширение
+        self.size = self.size * 1.5
+        
+        # Топологическая замкнутость (предел расширения)
+        if self.size > self.size_max:
+            self.size = self.size_max
+            self._enter_emission(task)
+            return
+        
+        self._enter_ground(task)
+
+    def _enter_emission(self, task: Task):
+        """Излучение — выход. Акт проявления решения."""
+        if self.state != 'emission':
+            print(f"  💥 ИЗЛУЧЕНИЕ! Решение проявлено.")
+        self.state = 'emission'
+        self.size = 0.0
+        self.time_gradient = 0.0
+        
         emitted = task.priority
         task.data = {'original_priority': emitted}
         task.priority = 0
@@ -223,16 +273,16 @@ class TEESVortex:
         if not hasattr(self, 'field_energy'):
             self.field_energy = 0.0
         
-        # Адаптивно: energy_rate — от ёмкости
         energy_rate = getattr(self, 'energy_rate', 0.1)
         self.field_energy += emitted * energy_rate
         
         self.psi = 1.0
         self.dpsi_dn = 0.0
-        self.d2psi_dn2 = ratio
+        self.d2psi_dn2 = 0.0
         self.d3psi_dn3 = emitted
+        
         # Возврат в ground
-        self._enter_ground(task)
+        self._enter_ground(task)        
     
     def get_stats(self):
         return {
@@ -245,6 +295,8 @@ class TEESVortex:
             'dpsi_dn': getattr(self, 'dpsi_dn', 0.0),
             'd2psi_dn2': getattr(self, 'd2psi_dn2', 0.0),
             'd3psi_dn3': getattr(self, 'd3psi_dn3', 0.0),
+            'size_min': self.size_min,
+            'size_max': self.size_max,
         }
 
 class AdaptiveFractal:
