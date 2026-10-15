@@ -142,20 +142,30 @@ class TEESVortex:
         self.d3psi_dn3 = 0.0
         self.field_energy = 0.0
     
-    def pass_through(self, task: Task, time_from: float, time_to: float):
-        """Задача проходит через вихрь. Пороги — эмерджентные!"""
+    def pass_through(self, task: Task, time_from: float, time_to: float,
+                    bypass_excited: bool = False):
+        """Задача проходит через вихрь. Пороги — эмерджентные!
+        
+        bypass_excited=True — рефлекс/навык: пропускаем excited,
+        сразу collapse.
+        """
         ratio = time_to / time_from if time_from > 0 else 1.0
         
-        # Обновляем историю
         self.time_ratios_history.append(ratio)
         if len(self.time_ratios_history) > 100:
             self.time_ratios_history.pop(0)
         
-        # Эмерджентные пороги из истории!
+        # 🧠 v2.9: рефлекс/навык — без excited
+        if bypass_excited:
+            if abs(ratio - 1.0) <= 1.0:
+                self._enter_ground(task)
+            else:
+                self._enter_collapse(task, ratio)
+            return task
+        
         compression_threshold = self._derive_compression_threshold()
         expansion_threshold = self._derive_expansion_threshold()
         
-        # Выбираем состояние
         if abs(ratio - 1.0) <= compression_threshold:
             self._enter_ground(task)
         elif abs(ratio - 1.0) <= expansion_threshold:
@@ -347,7 +357,10 @@ class AdaptiveFractal:
         # НЕ запускаем обработку сразу — копим задачи!
     
     def _process_queue(self):
-        """Обработка очереди с ПАРАЛЛЕЛЬНЫМИ агентами!"""
+        """Обработка очереди с ПАРАЛЛЕЛЬНЫМИ агентами!
+        
+        🧠 v2.9: три режима — рефлекс, обучение, навык.
+        """
         active_threads = []
         
         while self.task_queue:
@@ -355,6 +368,14 @@ class AdaptiveFractal:
             
             if agent:
                 task = self.task_queue.pop(0)
+                
+                # 🧠 v2.9: выбор режима — только если не выбран
+                task.data = task.data or {}
+                if isinstance(task.data, dict) and '_mode' not in task.data:
+                    mode = self._choose_mode(task)
+                    task.data['_mode'] = mode['mode']
+                    task.data['_action'] = mode['action']
+                
                 thread = threading.Thread(
                     target=self._solve_in_thread,
                     args=(agent, task),
@@ -373,12 +394,82 @@ class AdaptiveFractal:
         # Ждём завершения всех потоков!
         for thread in active_threads:
             thread.join()
+        
+        # 🌀 v2.9: обработать субагентов
+        for sub in self.sub_fractals:
+            if sub.task_queue:
+                sub._process_queue()
+
+    def _collect_all_tasks(self) -> List[Task]:
+        """🌀 v2.9: собрать все задачи со всех фракталов."""
+        tasks = list(self.task_queue)
+        for sub in self.sub_fractals:
+            tasks.extend(sub._collect_all_tasks())
+        return tasks
+
+    def _count_all_tasks(self) -> int:
+        """🌀 v2.9: сколько задач во всех фракталах."""
+        count = len(self.task_queue)
+        for sub in self.sub_fractals:
+            count += sub._count_all_tasks()
+        return count
+
+    def _process_all_queues(self, max_rounds: int = 100):
+        """
+        🌀 v2.9: циркуляция задач по всем фракталам.
+        
+        Не «спуск вниз». А — цикл.
+        Задачи возвращаются наверх, когда агенты освобождаются.
+        """
+        round_num = 0
+        
+        while round_num < max_rounds:
+            round_num += 1
+            
+            # 1. Сколько задач всего?
+            total = self._count_all_tasks()
+            if total == 0:
+                break
+            
+            # 2. Обрабатываем корень
+            self._process_queue()
+            
+            # 3. Обрабатываем sub_fractals
+            for sub in self.sub_fractals:
+                if sub.task_queue:
+                    sub._process_queue()
+            
+            # 4. Проверка: остались ли задачи?
+            remaining = self._count_all_tasks()
+            if remaining == 0:
+                break
+            
+            # 5. Если не уменьшилось — выходим (защита)
+            if remaining >= total:
+                break
+        
+        print(f"  🌀 Циркуляция: {round_num} раундов, обработано {round_num} раз")            
     
     def _solve_in_thread(self, agent, task):
-        """Решение задачи в отдельном потоке."""
+        """Решение задачи в отдельном потоке.
+        
+        🧠 v2.9: режим — из task.data['_mode'].
+        """
+        mode = 'unknown'
+        if isinstance(task.data, dict):
+            mode = task.data.get('_mode', 'unknown')
+
+        print(f"  🔍 [{self.id}] {task.id} → {mode}")   
+        
         agent.solve(task)
         self.agent_pool.release(agent)
         self.metrics['tasks_completed'] += 1
+        
+        # Считаем по режимам
+        if not hasattr(self, '_mode_counts'):
+            self._mode_counts = {'reflex': 0, 'learn': 0, 'skill': 0}
+        self._mode_counts[mode] = self._mode_counts.get(mode, 0) + 1
+        
         # 💎 Зарабатываем ресурс!
         if self.economy:
             self.economy.accrue(self, 'solve_task')
@@ -399,21 +490,20 @@ class AdaptiveFractal:
         """
         🧠 v2.9: Три режима — рефлекс, обучение, навык.
         
-        1. Навык — если есть индекс (захардкожено).
-        2. Рефлекс — если срочно (priority >= 100).
-        3. Обучение — иначе (адаптив).
+        Порядок:
+        1. Рефлекс — срочно (priority >= 100).
+        2. Навык — если есть индекс.
+        3. Обучение — иначе.
         """
-        task_dict = {'type': task.type, 'n_items': task.priority}
+        # Размер задачи — из data, не из priority
+        n_items = 0
+        if isinstance(task.data, dict):
+            n_items = task.data.get('n_items',
+                                    task.data.get('n_cities', 0))
         
-        # 1. Навык — сформированный
-        skill = self.skill_index.get(task_dict)
-        if skill:
-            return {
-                'mode': 'skill',
-                'action': skill['action'],
-            }
+        task_dict = {'type': task.type, 'n_items': n_items}
         
-        # 2. Рефлекс — быстро, без адаптива
+        # 1. Рефлекс — срочно
         if task.priority >= 100:
             return {
                 'mode': 'reflex',
@@ -424,7 +514,15 @@ class AdaptiveFractal:
                 },
             }
         
-        # 3. Обучение — точно, с адаптивом
+        # 2. Навык — если есть индекс
+        skill = self.skill_index.get(task_dict)
+        if skill:
+            return {
+                'mode': 'skill',
+                'action': skill['action'],
+            }
+        
+        # 3. Обучение — иначе
         return {
             'mode': 'learn',
             'action': {
@@ -481,6 +579,14 @@ class AdaptiveFractal:
         # 🌪️ Передаём задачи в субагента через TEES-вихрь!
         if self.task_queue:
             task = self.task_queue.pop(0)
+            
+            # 🧠 v2.9: фиксируем режим родителем
+            task.data = task.data or {}
+            if isinstance(task.data, dict) and '_mode' not in task.data:
+                mode = self._choose_mode(task)
+                task.data['_mode'] = mode['mode']
+                task.data['_action'] = mode['action']
+            
             task = self.vortex.pass_through(
                 task,
                 time_from=self.time_scale,
@@ -538,6 +644,13 @@ class AdaptiveFractal:
         return total
     
     def get_stats(self):
+        """🌀 v2.9: агрегируем modes из sub_fractals."""
+        modes = dict(getattr(self, '_mode_counts', {}))
+        for sub in self.sub_fractals:
+            sub_modes = getattr(sub, '_mode_counts', {})
+            for k, v in sub_modes.items():
+                modes[k] = modes.get(k, 0) + v
+        
         return {
             'id': self.id,
             'depth': self.depth,
@@ -547,7 +660,8 @@ class AdaptiveFractal:
             'queue': len(self.task_queue),
             'sub_fractals': len(self.sub_fractals),
             'neighbors': len(self.neighbors),
-            'metrics': self.metrics
+            'metrics': self.metrics,
+            'modes': modes,
         }
     
     def __del__(self):

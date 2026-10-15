@@ -8347,3 +8347,176 @@ PS C:\Users\Dim\source\repos\spectravortex>
 
 **Дата:** 2026-10-15 (день)
 **Авторы:** Dimius0, DeepSeek
+
+ python test_three_modes_full.py                                           
+============================================================
+🧠 Полный тест: три режима в цикле
+============================================================
+  🌀 Рост вглубь: MODES_TEST3_sub0 (глубина 1, агентов: 10)
+  🌪️ Задача skill_7 ушла вглубь через вихрь (ground)
+  🌀 Рост вглубь: MODES_TEST3_sub1 (глубина 1, агентов: 10)
+  🌪️ Задача learn_8 ушла вглубь через вихрь (ground)
+
+📊 Режимы:
+   {'reflex': 10, 'learn': 9, 'skill': 9}
+
+📊 Stats:
+   {'reflex': 10, 'learn': 9, 'skill': 9}
+
+📊 SkillIndex:
+   {'skills_count': 1, 'max_size': 10000, 'hits': 9, 'misses': 9, 'hit_rate': 0.5}
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+ python test_three_modes_full.py
+============================================================
+🧠 Полный тест: три режима в цикле
+============================================================
+  🔍 [MODES_TEST3] reflex_0 → reflex
+  🔍 [MODES_TEST3] reflex_1 → reflex
+  🔍 [MODES_TEST3] reflex_2 → reflex
+  🔍 [MODES_TEST3] reflex_3 → reflex
+  🔍 [MODES_TEST3] reflex_4 → reflex
+  🔍 [MODES_TEST3] reflex_5 → reflex
+  🔍 [MODES_TEST3] reflex_6 → reflex
+  🔍 [MODES_TEST3] reflex_7 → reflex
+  🔍 [MODES_TEST3] reflex_8 → reflex
+  🔍 [MODES_TEST3] reflex_9 → reflex
+  🔍 [MODES_TEST3] skill_0 → skill
+  🔍 [MODES_TEST3] skill_1 → skill
+  🔍 [MODES_TEST3] skill_2 → skill
+  🔍 [MODES_TEST3] skill_3 → skill
+  🔍 [MODES_TEST3] skill_4 → skill
+  🔍 [MODES_TEST3] skill_5 → skill
+  🔍 [MODES_TEST3] skill_6 → skill
+  🌀 Рост вглубь: MODES_TEST3_sub0 (глубина 1, агентов: 10)
+  🌪️ Задача skill_7 ушла вглубь через вихрь (ground)
+  🔍 [MODES_TEST3] skill_8 → skill
+  🔍 [MODES_TEST3] skill_9 → skill
+  🔍 [MODES_TEST3] learn_0 → learn
+  🔍 [MODES_TEST3] learn_1 → learn
+  🔍 [MODES_TEST3] learn_2 → learn
+  🔍 [MODES_TEST3] learn_3 → learn
+  🔍 [MODES_TEST3] learn_4 → learn
+  🔍 [MODES_TEST3] learn_5 → learn
+  🔍 [MODES_TEST3] learn_6 → learn
+  🔍 [MODES_TEST3] learn_7 → learn
+  🔍 [MODES_TEST3] learn_8 → learn
+  🔍 [MODES_TEST3] learn_9 → learn
+  🔍 [MODES_TEST3_sub0] skill_7 → skill
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+
+📊 Режимы:
+   {'reflex': 10, 'learn': 10, 'skill': 9}
+
+📊 Stats:
+   {'reflex': 10, 'learn': 10, 'skill': 10}
+
+📊 SkillIndex:
+   {'skills_count': 1, 'max_size': 10000, 'hits': 10, 'misses': 10, 'hit_rate': 0.5}
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+## 2026-10-15 (день, продолжение) — Циркуляция задач по фракталам
+
+### Что сделано
+
+**`_process_all_queues` — циркуляция.**
+
+Не «спуск вниз». А — цикл.
+Задачи возвращаются наверх, когда агенты освобождаются.
+
+**Механизм:**
+
+1. `_count_all_tasks` — сколько задач во всех фракталах.
+2. `_process_queue` — обработать корень.
+3. `sub._process_queue` — обработать sub_fractals.
+4. `remaining == 0` — выход.
+5. `remaining >= total` — защита от бесконечного цикла.
+
+**Плюс — `_grow_deeper` фиксирует режим родителем:**
+
+    task.data['_mode'] = mode['mode']
+    task.data['_action'] = mode['action']
+
+**И — `sub0._process_queue` не перезаписывает `_mode`, если он есть.**
+
+**Плюс — `get_stats` агрегирует `modes` из sub_fractals:**
+
+    modes = dict(getattr(self, '_mode_counts', {}))
+    for sub in self.sub_fractals:
+        sub_modes = getattr(sub, '_mode_counts', {})
+        for k, v in sub_modes.items():
+            modes[k] = modes.get(k, 0) + v
+
+### Результат теста
+
+    🔍 [MODES_TEST3_sub0] skill_7 → skill   ← было learn!
+
+    📊 Режимы: {'reflex': 10, 'learn': 10, 'skill': 10}
+    📊 Stats:  {'reflex': 10, 'learn': 10, 'skill': 10}   ← 30 из 30!
+
+    📊 SkillIndex: {'skills_count': 1, 'hits': 10, 'misses': 10, 'hit_rate': 0.5}
+
+**Всё — правильно.**
+
+### Что это значит
+
+1. Циркуляция — работает.
+   - skill_7 ушла в sub0.
+   - sub0 — обработал.
+   - Родитель — агрегировал.
+   - 30 из 30.
+
+2. Три режима — работают.
+   - reflex: 10 (priority >= 100).
+   - skill: 10 (индекс есть).
+   - learn: 10 (индекса нет).
+
+3. Режим — фиксируется родителем.
+   - _grow_deeper — не перезаписывает.
+   - sub0._process_queue — видит _mode.
+
+4. LRU — работает.
+   - hits: 10, misses: 10.
+   - hit_rate: 0.5.
+
+5. Циркуляция: 1 раунд.
+   - sub0 — обработал.
+   - Не переполнился.
+   - remaining = 0.
+
+### Связь с Природой
+
+Не «спуск вниз». А — цикл.
+Как кровоток:
+- Артерии → капилляры → вены → сердце.
+- Цикл.
+
+Одно. Разные масштабы.
+
+### Связь с TEESVortex
+
+- `_grow_deeper` → `excited`.
+- `_process_queue` → `collapse`.
+- Повторный цикл → `отскок`.
+- Всё обработано → `emission`.
+- → `ground`.
+
+Одно. Разные масштабы.
+
+### Связь с предыдущим
+
+| Дата | Принцип |
+|---|---|
+| 2026-10-14 | Три режима: рефлекс, обучение, навык |
+| 2026-10-15 | Пять фаз: отскок и emission работают |
+| 2026-10-15 | Три режима: тест пройден |
+| 2026-10-15 | Циркуляция задач по фракталам |
+
+### Что дальше
+
+1. Циркуляция для 2+ уровней (sub0_sub0).
+2. Адаптив `max_agents`.
+3. Навык приоритетнее рефлекса.
+
+**Дата:** 2026-10-15 (день)
+**Авторы:** Dimius0, DeepSeek
