@@ -660,23 +660,32 @@ class GroverQubit(Qubit):
                     return i
             return None
 
-        # Уже NumPy? Не конвертируем
-        if isinstance(data, np.ndarray):
-            data_arr = data.astype(np.float32, copy=False)
+        # 🔧 v2.8.2: адаптивный dtype по величине target
+        if isinstance(target, (int, float)) and abs(target) > 16_000_000:
+            dtype = np.float64
         else:
-            data_arr = np.asarray(data, dtype=np.float32)
+            dtype = np.float32
+
+        # Уже NumPy? Не конвертируем, но приводим dtype
+        if isinstance(data, np.ndarray):
+            data_arr = data.astype(dtype, copy=False)
+        else:
+            data_arr = np.asarray(data, dtype=dtype)
 
         # Одно значение
         if isinstance(target, (int, float)):
             if n < 10_000_000:
                 diff = np.abs(data_arr - target)
-                idx = int(np.argmin(diff))
-                if diff[idx] < 1e-6:
-                    self.found_count += 1
-                    return idx
-                return None
+                try:
+                    idx = int(np.argmin(diff))
+                    if diff[idx] < 1e-6:
+                        self.found_count += 1
+                        return idx
+                    return None
+                finally:
+                    del diff
             else:
-                target_padded = np.zeros(n, dtype=np.float32)
+                target_padded = np.zeros(n, dtype=dtype)
                 target_padded[0] = target
                 f_data = np.fft.fft(data_arr)
                 f_target = np.fft.fft(target_padded)
@@ -687,7 +696,7 @@ class GroverQubit(Qubit):
                 return idx
 
         # Фрагмент
-        target_arr = np.asarray(target, dtype=np.float32)
+        target_arr = np.asarray(target, dtype=dtype)
         m = len(target_arr)
         if m > n:
             return None
@@ -699,7 +708,7 @@ class GroverQubit(Qubit):
                     return i
             return None
         else:
-            target_padded = np.zeros(n, dtype=np.float32)
+            target_padded = np.zeros(n, dtype=dtype)
             target_padded[:m] = target_arr
             f_data = np.fft.fft(data_arr)
             f_target = np.fft.fft(target_padded)
@@ -1209,6 +1218,8 @@ class TeesCluster:
                 best_qubit = qubit
 
         if best_qubit is None:
+            if not self.grover_qubits:
+                return {'found': False, 'index': None, 'qubit': None, 'searches': 0}
             best_qubit = self.grover_qubits[0]
 
         index = best_qubit.search(data, target)
@@ -1223,8 +1234,29 @@ class TeesCluster:
     def grover_search_parallel(self, data: List[Any], target: Any, n_partitions: int = None) -> Dict[str, Any]:
         n_data = len(data)
 
+        if n_data == 0:
+            return {'found': False, 'index': None, 'partitions': 0}
+
+        # 🔧 v2.8.2: адаптивный n_partitions по доступной RAM
         if n_partitions is None:
-            n_partitions = min(len(self.grover_qubits), self.cores * 10)
+            try:
+                import psutil
+                available_gb = psutil.virtual_memory().available / (1024 ** 3)
+                # ~20 байт на элемент (4 float32 + overhead numpy)
+                max_elements_in_ram = int(available_gb * 0.3 * (1024 ** 3) / 20)
+                by_memory = max(1, n_data // max(1, max_elements_in_ram) + 1)
+                n_partitions = min(
+                    len(self.grover_qubits) or 1,
+                    self.cores * 10,
+                    by_memory,
+                )
+            except ImportError:
+                n_partitions = min(len(self.grover_qubits) or 1, self.cores * 10)
+
+        # 🧘 v2.8.1: защита от нуля
+        n_partitions = max(1, n_partitions)
+        # 🧘 Не плодим потоков больше, чем данных
+        n_partitions = min(n_partitions, n_data)
 
         if n_data <= n_partitions:
             return self.grover_search(data, target)
@@ -1255,6 +1287,8 @@ class TeesCluster:
                     best_qubit = qubit
 
             if best_qubit is None:
+                if not self.grover_qubits:
+                    return  # нет grover-кубитов — пропускаем
                 best_qubit = self.grover_qubits[idx % len(self.grover_qubits)]
 
             local_idx = best_qubit.search(partition, target)
@@ -1619,16 +1653,40 @@ class TeesCluster:
         removed = 0
         
         with self.lock:
+            # Вычисляем ОДИН РАЗ — до цикла
+            tsp_count = len(self.tsp_qubits)
+            grover_count = len(self.grover_qubits)
+            total = len(self.qubits)
+
+            if total == 0:
+                return 0
+
+            factor = target_total / total
+
+            target_tsp = max(1, int(tsp_count * factor))
+            target_grover = max(1, int(grover_count * factor))
+
+            # Проходим ОДИН РАЗ
             new_qubits = []
+            kept = {'tsp': 0, 'grover': 0, 'base': 0}
+
             for q in self.qubits:
-                if removed < to_remove and not q.busy:
-                    # 🧘 v2.8: не удалять TSP-кубиты
-                    if hasattr(q, 'solve_tsp'):
-                        new_qubits.append(q)
-                        continue
+                if hasattr(q, 'solve_tsp'):
+                    q_type = 'tsp'
+                elif hasattr(q, 'grover_search'):
+                    q_type = 'grover'
+                else:
+                    q_type = 'base'
+                
+                target = {'tsp': target_tsp, 'grover': target_grover, 'base': 10**9}[q_type]
+                
+                if kept[q_type] < target and not q.busy:
+                    new_qubits.append(q)
+                    kept[q_type] += 1
+                elif not q.busy and removed < to_remove:
                     removed += 1
-                    continue
-                new_qubits.append(q)
+                else:
+                    new_qubits.append(q)
             
             self.qubits = new_qubits
             
@@ -1673,45 +1731,29 @@ class TeesCluster:
         old_qpc = self.QUBITS_PER_CORE
         added = 0
         
-        # Создаём новые кубиты по аналогии с существующими
-        # 🧘 v2.8: создаём ТОЛЬКО базовые кубиты.
-        # TSP-кубиты — не создаём (они не удалялись).
-        # Grover — не создаём (при необходимости — отдельно).
-        
+        # 🌱 v2.8.2: Создаём пропорционально — как в _init_qubits
         for core_id in range(self.cores):
             for i in range(old_qpc, qubits_per_core):
                 qubit_id = f"Q{core_id:02d}_{i:03d}"
                 
-                try:
-                    from .tees_cluster_v2 import Qubit
-                except ImportError:
-                    from tees_cluster_v2 import Qubit
+                tsp_count = int(qubits_per_core * 0.14)
+                grover_count = int(qubits_per_core * 0.01)
                 
-                q = Qubit(qubit_id, core_id)
-                with self.lock:
-                    self.qubits.append(q)
+                if i < tsp_count:
+                    q = QuantumTSPQubit(qubit_id, core_id, store_best_route=self.store_best_route)
+                    self.tsp_qubits.append(q)
+                elif i < tsp_count + grover_count:
+                    q = GroverQubit(qubit_id, core_id)
+                    self.grover_qubits.append(q)
+                else:
+                    q = Qubit(qubit_id, core_id)
+                
+                self.qubits.append(q)
                 added += 1
         
         with self.lock:
             self.QUBITS_PER_CORE = qubits_per_core
             self.total_qubits = self.cores * qubits_per_core
-            # 🧘 v2.8: НЕ пересчитываем tsp_qubits — они остались от shrink_to
-            # Обновляем только grover_qubits (они могли быть удалены)
-            self.grover_qubits = [q for q in self.qubits if hasattr(q, 'grover_search')]
-            
-            # Защита: если TSP-кубитов нет — создать минимум
-            if not self.tsp_qubits:
-                try:
-                    from .tees_cluster_v2 import TSPQubit
-                except ImportError:
-                    from tees_cluster_v2 import TSPQubit
-                
-                for i in range(4):
-                    qubit_id = f"QTSP_emergency_{i:03d}"
-                    q = TSPQubit(qubit_id, 0)
-                    self.qubits.append(q)
-                    self.tsp_qubits.append(q)
-                print(f"  ⚠️ Аварийно созданы TSP-кубиты: {len(self.tsp_qubits)}")
         
         return added               
 

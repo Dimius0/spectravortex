@@ -40,6 +40,29 @@ MIN_RESERVE, MAX_SWAP_USED = _get_adaptive_thresholds()
 MAX_RAM_USAGE = 0.8        # Верхний предел: 80% RAM
 MIN_FREE_RAM = 300         # Нижний резерв: 300 MB для ОС
 
+def _get_adaptive_max_agents(base: int = 3, minimum: int = 3, maximum: int = 1000):
+    """
+    🧠 v2.9: Адаптив max_agents — от RAM и ядер.
+    
+    Не «10 захардкожено». А — от железа.
+    """
+    try:
+        import psutil
+        free_ram_mb = psutil.virtual_memory().available / (1024 * 1024)
+    except:
+        free_ram_mb = 1000
+    
+    cores = os.cpu_count() or 1
+    
+    # ~1 MB на агента (грубо)
+    by_ram = int(free_ram_mb * 0.3)  # 30% RAM
+    by_cores = cores * 50            # 50 агентов на ядро
+    
+    max_agents = min(by_ram, by_cores, maximum)
+    max_agents = max(max_agents, minimum)
+    
+    return max_agents
+
 @dataclass
 class Task:
     """📦 Задача для фрактала."""
@@ -325,7 +348,8 @@ class AdaptiveFractal:
         # Время масштабируется фрактально: D = 2.5 (турбулентность!)
         self.time_scale = depth ** (1/2.5) if depth > 0 else 1.0
         self.vortex = TEESVortex()  # TEES-вихрь для переходов!
-        self.agent_pool = AgentPool(base_size=3, max_agents=10)
+        max_agents = _get_adaptive_max_agents()
+        self.agent_pool = AgentPool(base_size=3, max_agents=max_agents)
         self.economy = None  # Подключается родителем!
         self.resource_balance = 0.0  # Ресурс фрактала
         self.sub_fractals: List['AdaptiveFractal'] = []
@@ -459,7 +483,7 @@ class AdaptiveFractal:
         if isinstance(task.data, dict):
             mode = task.data.get('_mode', 'unknown')
 
-        print(f"  🔍 [{self.id}] {task.id} → {mode}")   
+        #print(f"  🔍 [{self.id}] {task.id} → {mode}")   
         
         agent.solve(task)
         self.agent_pool.release(agent)
