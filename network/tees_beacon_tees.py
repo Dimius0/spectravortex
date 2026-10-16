@@ -488,8 +488,10 @@ class Beacon:
         self.neighbors = []
         self.neighbors_lock = threading.Lock()
         # 🔗 v2.7: реестр beacon_id → IP:port для маршрутизации
-        self.peers = {}  # beacon_id -> 'IP:port'
+        # 🔧 v2.8.3: храним (addr, last_seen) + лимит
+        self.peers = {}  # beacon_id -> (addr, last_seen)
         self.peers_lock = threading.Lock()
+        self.MAX_PEERS = 500
         self.adventure_map = []
         self.mempool = []
         self.mempool_lock = threading.Lock()
@@ -1221,6 +1223,22 @@ class Beacon:
             pass
         finally:
             client.close()
+
+    def _trim_peers_unlocked(self):
+        """
+        🔧 v2.8.3: Обрезать peers до MAX_PEERS.
+        Вызывать ТОЛЬКО под self.peers_lock.
+        """
+        if len(self.peers) <= self.MAX_PEERS:
+            return
+        # Сортируем по last_seen (старые — первыми)
+        sorted_items = sorted(
+            self.peers.items(),
+            key=lambda x: x[1][1] if isinstance(x[1], tuple) else 0
+        )
+        excess = len(self.peers) - self.MAX_PEERS
+        for bid, _ in sorted_items[:excess]:
+            del self.peers[bid]        
     
     def _process_signal(self, msg, addr):
         t = msg.get('type')
@@ -1232,7 +1250,8 @@ class Beacon:
             bid = msg.get('beacon_id', '')
             if bid:
                 with self.peers_lock:
-                    self.peers[bid] = neighbor
+                    self.peers[bid] = (neighbor, time.time())
+                    self._trim_peers_unlocked()
             return {
                 'type': 'beacon_ack',
                 'beacon_id': self.beacon_id,
@@ -1318,7 +1337,13 @@ class Beacon:
             task_id = msg.get('task_id')
             result = msg.get('result')
             if task_id and result:
-                self.astronomer.results_cache[task_id] = result
+                # 🔧 v2.8.3: LRU-вытеснение
+                cache = self.astronomer.results_cache
+                if task_id in cache:
+                    del cache[task_id]
+                elif len(cache) >= self.astronomer.MAX_RESULTS_CACHE:
+                    cache.popitem(last=False)
+                cache[task_id] = result
                 print(f"  🔭 Получен результат: {task_id[:8]}...")
         
         elif t == 'get_power':
@@ -1338,11 +1363,10 @@ class Beacon:
                 sender_addr = f"{addr[0]}:{msg.get('port', addr[1])}"
                 self._add_neighbor(sender_addr)
                 # 🔗 v2.7: обновляем beacon_id → адрес
+                # 🔧 v2.8.3: с last_seen и лимитом
                 with self.peers_lock:
-                    self.peers[beacon_id] = sender_addr
-                # 🔗 v2.7: регистрируем beacon_id → адрес
-                with self.peers_lock:
-                    self.peers[beacon_id] = sender_addr
+                    self.peers[beacon_id] = (sender_addr, time.time())
+                    self._trim_peers_unlocked()
         
         elif t == 'fragment_share':
             lost_id = msg.get('beacon_id', '')
@@ -1397,10 +1421,13 @@ class Beacon:
             
             if reserved:
                 # Авто-освобождение через duration секунд
-                threading.Timer(
+                # 🔧 v2.8.3: daemon=True — не держим процесс при выходе
+                timer = threading.Timer(
                     duration,
                     lambda cid=contract_id: self.cluster.release_reservation(cid)
-                ).start()
+                )
+                timer.daemon = True
+                timer.start()
                 
                 # Начисляем ресурс в экономике
                 if self.economy:
@@ -1458,7 +1485,8 @@ class Beacon:
         """
         # 1. Найти адрес по beacon_id
         with self.peers_lock:
-            target_addr = self.peers.get(target_beacon_id)
+            entry = self.peers.get(target_beacon_id)
+            target_addr = entry[0] if isinstance(entry, tuple) else entry
         
         if not target_addr:
             return {
@@ -2015,7 +2043,8 @@ class Beacon:
                         print("  🔗 Нет известных beacon_id")
                     else:
                         print(f"  🔗 Известно beacon_id: {len(peers_copy)}")
-                        for bid, addr in peers_copy.items():
+                        for bid, entry in peers_copy.items():
+                            addr = entry[0] if isinstance(entry, tuple) else entry
                             print(f"     {bid} → {addr}")            
                 
                 elif action in ['странник', 'stranger']:
@@ -2232,7 +2261,11 @@ class Beacon:
                 p = urlparse(self.path).path
                 if p == '/beacon':
                     with self.server.beacon.peers_lock:
-                        peers_snapshot = dict(self.server.beacon.peers)
+                        # 🔧 v2.8.3: распаковываем (addr, last_seen) → addr
+                        peers_snapshot = {
+                            bid: (entry[0] if isinstance(entry, tuple) else entry)
+                            for bid, entry in self.server.beacon.peers.items()
+                        }
                     self._json({
                         'beacon_id': self.server.beacon.beacon_id,
                         'portal': self.server.beacon.portal,
@@ -2772,7 +2805,7 @@ class Beacon:
             target_qpc = max(7500, min(500000, max_qubits_total // cores))
             
             # Реальное расширение — пока через создание новых кубитов
-            added = self.cluster.grow_to(target_qpc)
+            added = self.cluster.grow_by_creating(target_qpc)
             
             if added > 0:
                 print(f"  🌱 Рост кластера: {self.cluster.QUBITS_PER_CORE} кубитов/ядро "

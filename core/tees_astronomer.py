@@ -16,7 +16,10 @@ class AstroModule:
         self.mode = 'observation'  # observation / computing / guiding
         self.observations = []  # История наблюдений
         self.tasks_queue = []  # Очередь задач
-        self.results_cache = {}  # Кэш результатов
+        # 🔧 v2.8.3: ограниченный кэш
+        from collections import OrderedDict
+        self.results_cache = OrderedDict()  # Кэш результатов
+        self.MAX_RESULTS_CACHE = 100
         self.decision_history = []  # История решений
     
     # ═══════════════════════════════════════
@@ -35,6 +38,9 @@ class AstroModule:
             'ram_mb': self.beacon.memory_optimizer.get_stats()['current']
         }
         self.observations.append(sky)
+        # 🔧 v2.8.3: лимит
+        if len(self.observations) > 100:
+            self.observations = self.observations[-100:]
         return sky
     
     # ═══════════════════════════════════════
@@ -76,6 +82,11 @@ class AstroModule:
             'received_at': time.time(),
             'status': 'pending'
         })
+        
+        # 🔧 v2.8.3: лимит очереди
+        if len(self.tasks_queue) > 200:
+            print(f"  ⚠️ Очередь задач переполнена ({len(self.tasks_queue)}), обрезаю")
+            self.tasks_queue = self.tasks_queue[-200:]
         
         return task_id
     
@@ -219,6 +230,9 @@ class AstroModule:
             'time': time.time(),
             'decision': decision
         })
+        # 🔧 v2.8.3: лимит истории решений
+        if len(self.decision_history) > 200:
+            self.decision_history = self.decision_history[-200:]
         
         return decision
     
