@@ -694,28 +694,34 @@ class GroverQubit(Qubit):
                         finally:
                             del diff
                     else:
-                        target_padded = np.zeros(n, dtype=dtype)
-                        target_padded[0] = target
-                        try:
-                            f_data = np.fft.fft(data_arr)
+                        # 🔧 v2.9.2: блочное вычитание — без БПФ
+                        # БПФ даёт 6 массивов по n × 8 байт = OOM
+                        # Блочное: 1 массив по block_size × 8 байт
+                        block_size = 1_000_000
+                        best_idx = None
+                        best_diff = float('inf')
+                        for start in range(0, n, block_size):
+                            end = min(start + block_size, n)
+                            block = data_arr[start:end]
                             try:
-                                f_target = np.fft.fft(target_padded)
+                                diff = np.abs(block - target)
                                 try:
-                                    cross = f_data * np.conj(f_target)
-                                    try:
-                                        corr = np.fft.ifft(cross).real
-                                        idx = int(np.argmax(corr))
-                                        del corr
-                                    finally:
-                                        del cross
+                                    local_idx = int(np.argmin(diff))
+                                    local_diff = float(diff[local_idx])
+                                    if local_diff < best_diff:
+                                        best_diff = local_diff
+                                        best_idx = start + local_idx
+                                        if best_diff < 1e-6:
+                                            self.found_count += 1
+                                            return best_idx
                                 finally:
-                                    del f_target
+                                    del diff
                             finally:
-                                del f_data
-                        finally:
-                            del target_padded
-                        self.found_count += 1
-                        return idx
+                                del block
+                        if best_diff < 1e-6:
+                            self.found_count += 1
+                            return best_idx
+                        return None
 
                 # Фрагмент
                 target_arr = np.asarray(target, dtype=dtype)
@@ -730,28 +736,51 @@ class GroverQubit(Qubit):
                             return i
                     return None
                 else:
-                    target_padded = np.zeros(n, dtype=dtype)
-                    target_padded[:m] = target_arr
+                    # 🔧 v2.9.2: БПФ по блокам
+                    block_size = 5_000_000
+                    best_idx = None
+                    best_val = -float('inf')
+                    target_padded = np.zeros(block_size, dtype=dtype)
+                    target_padded[0] = target
+                    f_target = np.fft.fft(target_padded)
                     try:
-                        f_data = np.fft.fft(data_arr)
-                        try:
-                            f_target = np.fft.fft(target_padded)
+                        for start in range(0, n, block_size):
+                            end = min(start + block_size, n)
+                            block = data_arr[start:end]
                             try:
-                                cross = f_data * np.conj(f_target)
+                                # Дополняем до block_size
+                                if len(block) < block_size:
+                                    padded = np.zeros(block_size, dtype=dtype)
+                                    padded[:len(block)] = block
+                                else:
+                                    padded = block
+                                f_block = np.fft.fft(padded)
                                 try:
-                                    corr = np.fft.ifft(cross).real
-                                    idx = int(np.argmax(corr))
-                                    del corr
+                                    cross = f_block * np.conj(f_target)
+                                    try:
+                                        corr = np.fft.ifft(cross).real
+                                        idx = int(np.argmax(corr))
+                                        val = float(corr[idx])
+                                        del corr
+                                        if val > best_val:
+                                            best_val = val
+                                            best_idx = start + idx
+                                            if best_idx + 1 <= n and np.allclose(data_arr[best_idx:best_idx+1], target):
+                                                self.found_count += 1
+                                                return best_idx
+                                    finally:
+                                        del cross
                                 finally:
-                                    del cross
+                                    del f_block
                             finally:
-                                del f_target
-                        finally:
-                            del f_data
+                                del block
                     finally:
+                        del f_target
                         del target_padded
-                    self.found_count += 1
-                    return idx
+                    if best_idx is not None and np.allclose(data_arr[best_idx:best_idx+1], target):
+                        self.found_count += 1
+                        return best_idx
+                    return None
             finally:
                 if data_is_own and 'data_arr' in locals():
                     del data_arr
@@ -1367,18 +1396,16 @@ class TeesCluster:
         partitions.clear()
         del partitions
 
-        found_index = None
-        for idx in results:
-            if idx is not None:
-                found_index = idx
-                break
+        found_indices = [idx for idx in results if idx is not None]
 
         results.clear()
         del results
         gc.collect()
 
-        if found_index is not None:
-            return {'found': True, 'index': found_index, 'partitions': n_partitions}
+        if found_indices:
+            found_index = min(found_indices)
+            return {'found': True, 'index': found_index, 'partitions': n_partitions,
+                    'candidates': len(found_indices)}
 
         return {'found': False, 'index': None, 'partitions': n_partitions}
 
