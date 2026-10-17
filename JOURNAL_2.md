@@ -9624,3 +9624,44 @@ PS C:\Users\Dim\source\repos\spectravortex> python -m network.tees_beacon_tees T
 **Дата:** 2026-10-17
 **Авторы:** Dimius0, DeepSeek
 
+### 2026-10-17 — UniversalQubit: Grover работает стабильно
+
+**Коммит:** f593831.
+
+**Правки:**
+- UniversalQubit — все методы в одном.
+- _init_qubits — все UniversalQubit.
+- grow_by_creating — все UniversalQubit.
+- GroverQubit.search — busy + del.
+- search_partition — раздача по idx.
+- _init_q_population — защита от OOM.
+
+**Результат:**
+
+| Тип | N | Время | Результат |
+|---|---|---|---|
+| TSP | 10K | 0.047–0.504 | 12290.30 |
+| TSP | 1M | 5.984–8.440 | 122548.18 |
+| Grover | 100K | 1.103–1.382 | ✅ 99999 |
+| Grover | 1M | 1.352–1.750 | ✅ 999999 |
+
+**Grover — 8 из 8.** Не ❌.
+
+**Что сработало:**
+1. UniversalQubit — все кубиты — все задачи.
+2. busy — защита от гонки.
+3. Раздача по idx — 40 партиций → 40 разных.
+4. del data_arr — освобождение.
+5. _init_q_population — защита.
+
+**14% — не настройка. А — свойство поля.**
+
+**EFC:**
+- Поле — все кубиты.
+- Флажки — busy.
+- Каскад — task_history.
+- Проявление — выбор.
+
+**Дата:** 2026-10-17
+**Авторы:** Dimius0, DeepSeek
+
