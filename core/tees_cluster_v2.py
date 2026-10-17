@@ -475,6 +475,10 @@ class QuantumTSPQubit(TSPQubit):
 
     def _init_q_population(self, n: int):
         import math
+        # 🔧 v2.8.3: защита от OOM
+        if n > 50:
+            self.q_population = []
+            return
         self.q_population = [
             [(1.0 / math.sqrt(2), 1.0 / math.sqrt(2)) for _ in range(n)]
             for _ in range(n)
@@ -634,89 +638,125 @@ class GroverQubit(Qubit):
         self.found_count = 0
 
     def search(self, data, target):
-        """
-        🔍 Grover через вычитание / БПФ.
-        """
-        self.search_count += 1
-
-        n = len(data)
-        if n == 0:
-            return None
-
-        # Маленькие — Python-цикл быстрее
-        if n < 1000:
-            for i, item in enumerate(data):
-                if item == target:
-                    self.found_count += 1
-                    return i
+        # 🔧 v2.8.3: busy — защита от гонки
+        if not self._acquire_busy(wait=False):
             return None
 
         try:
-            import numpy as np
-        except ImportError:
-            for i, item in enumerate(data):
-                if item == target:
-                    self.found_count += 1
-                    return i
-            return None
+            self.search_count += 1
 
-        # 🔧 v2.8.2: адаптивный dtype по величине target
-        if isinstance(target, (int, float)) and abs(target) > 16_000_000:
-            dtype = np.float64
-        else:
-            dtype = np.float32
+            n = len(data)
+            if n == 0:
+                return None
 
-        # Уже NumPy? Не конвертируем, но приводим dtype
-        if isinstance(data, np.ndarray):
-            data_arr = data.astype(dtype, copy=False)
-        else:
-            data_arr = np.asarray(data, dtype=dtype)
+            if n < 1000:
+                for i, item in enumerate(data):
+                    if item == target:
+                        self.found_count += 1
+                        return i
+                return None
 
-        # Одно значение
-        if isinstance(target, (int, float)):
-            if n < 10_000_000:
-                diff = np.abs(data_arr - target)
-                try:
-                    idx = int(np.argmin(diff))
-                    if diff[idx] < 1e-6:
+            try:
+                import numpy as np
+            except ImportError:
+                for i, item in enumerate(data):
+                    if item == target:
+                        self.found_count += 1
+                        return i
+                return None
+
+            if isinstance(target, (int, float)) and abs(target) > 16_000_000:
+                dtype = np.float64
+            else:
+                dtype = np.float32
+
+            data_is_own = False
+            if isinstance(data, np.ndarray):
+                if data.dtype == dtype:
+                    data_arr = data
+                else:
+                    data_arr = data.astype(dtype, copy=True)
+                    data_is_own = True
+            else:
+                data_arr = np.asarray(data, dtype=dtype)
+                data_is_own = True
+
+            try:
+                if isinstance(target, (int, float)):
+                    if n < 10_000_000:
+                        diff = np.abs(data_arr - target)
+                        try:
+                            idx = int(np.argmin(diff))
+                            if diff[idx] < 1e-6:
+                                self.found_count += 1
+                                return idx
+                            return None
+                        finally:
+                            del diff
+                    else:
+                        target_padded = np.zeros(n, dtype=dtype)
+                        target_padded[0] = target
+                        try:
+                            f_data = np.fft.fft(data_arr)
+                            try:
+                                f_target = np.fft.fft(target_padded)
+                                try:
+                                    cross = f_data * np.conj(f_target)
+                                    try:
+                                        corr = np.fft.ifft(cross).real
+                                        idx = int(np.argmax(corr))
+                                        del corr
+                                    finally:
+                                        del cross
+                                finally:
+                                    del f_target
+                            finally:
+                                del f_data
+                        finally:
+                            del target_padded
                         self.found_count += 1
                         return idx
+
+                # Фрагмент
+                target_arr = np.asarray(target, dtype=dtype)
+                m = len(target_arr)
+                if m > n:
                     return None
-                finally:
-                    del diff
-            else:
-                target_padded = np.zeros(n, dtype=dtype)
-                target_padded[0] = target
-                f_data = np.fft.fft(data_arr)
-                f_target = np.fft.fft(target_padded)
-                cross = f_data * np.conj(f_target)
-                corr = np.fft.ifft(cross).real
-                idx = int(np.argmax(corr))
-                self.found_count += 1
-                return idx
 
-        # Фрагмент
-        target_arr = np.asarray(target, dtype=dtype)
-        m = len(target_arr)
-        if m > n:
-            return None
-
-        if n < 10_000_000:
-            for i in range(n - m + 1):
-                if np.allclose(data_arr[i:i+m], target_arr):
+                if n < 10_000_000:
+                    for i in range(n - m + 1):
+                        if np.allclose(data_arr[i:i+m], target_arr):
+                            self.found_count += 1
+                            return i
+                    return None
+                else:
+                    target_padded = np.zeros(n, dtype=dtype)
+                    target_padded[:m] = target_arr
+                    try:
+                        f_data = np.fft.fft(data_arr)
+                        try:
+                            f_target = np.fft.fft(target_padded)
+                            try:
+                                cross = f_data * np.conj(f_target)
+                                try:
+                                    corr = np.fft.ifft(cross).real
+                                    idx = int(np.argmax(corr))
+                                    del corr
+                                finally:
+                                    del cross
+                            finally:
+                                del f_target
+                        finally:
+                            del f_data
+                    finally:
+                        del target_padded
                     self.found_count += 1
-                    return i
-            return None
-        else:
-            target_padded = np.zeros(n, dtype=dtype)
-            target_padded[:m] = target_arr
-            f_data = np.fft.fft(data_arr)
-            f_target = np.fft.fft(target_padded)
-            cross = f_data * np.conj(f_target)
-            corr = np.fft.ifft(cross).real
-            idx = int(np.argmax(corr))
-            self.found_count += 1
-            return idx
+                    return idx
+            finally:
+                if data_is_own and 'data_arr' in locals():
+                    del data_arr
+        finally:
+            self._release_busy()
 
     def search_many(self, data: List[Any], targets: List[Any]) -> Dict[Any, int]:
         self.search_count += 1
@@ -778,6 +818,33 @@ class GroverQubit(Qubit):
 
         return 0.0
 
+# ═══════════════════════════════════════════════════════════════
+# UniversalQubit — все методы в одном
+# ═══════════════════════════════════════════════════════════════
+
+class UniversalQubit(QuantumTSPQubit, GroverQubit):
+    """
+    🌐 Универсальный кубит — все методы.
+    
+    EFC: поле + флажки + каскад.
+    Специализация — через task_history.
+    Не через класс.
+    
+    Наследует:
+    - QuantumTSPQubit → solve_tsp, solve_tsp_qiea
+    - GroverQubit → search, search_many, search_resonance
+    - Qubit → compute, get_specialty_score, busy
+    """
+
+    def __init__(self, qubit_id: str, core_id: int, store_best_route: bool = False):
+        # MRO: UniversalQubit → QuantumTSPQubit → TSPQubit → GroverQubit → Qubit
+        QuantumTSPQubit.__init__(self, qubit_id, core_id, store_best_route)
+        # GroverQubit.__init__ уже вызван через super() в TSPQubit
+        # Но: TSPQubit.__init__ → super() → GroverQubit.__init__ → super() → Qubit.__init__
+        # Проверим: если search_count нет — добавим
+        if not hasattr(self, 'search_count'):
+            self.search_count = 0
+            self.found_count = 0        
 
 # ═══════════════════════════════════════════════════════════════
 # AdaptiveAgents
@@ -888,17 +955,11 @@ class TeesCluster:
             for i in range(self.QUBITS_PER_CORE):
                 qubit_id = f"Q{core_id:02d}_{i:03d}"
 
-                tsp_count = int(self.QUBITS_PER_CORE * 0.14)
-                grover_count = int(self.QUBITS_PER_CORE * 0.01)
-
-                if i < tsp_count:
-                    qubit = QuantumTSPQubit(qubit_id, core_id, store_best_route=self.store_best_route)
-                    self.tsp_qubits.append(qubit)
-                elif i < tsp_count + grover_count:
-                    qubit = GroverQubit(qubit_id, core_id)
-                    self.grover_qubits.append(qubit)
-                else:
-                    qubit = Qubit(qubit_id, core_id)
+                # 🌐 v2.9: все кубиты — универсальные
+                # Специализация — через task_history, не через класс
+                qubit = UniversalQubit(qubit_id, core_id, store_best_route=self.store_best_route)
+                self.tsp_qubits.append(qubit)
+                self.grover_qubits.append(qubit)
 
                 self.qubits.append(qubit)
                 qubit_index += 1
@@ -1275,23 +1336,13 @@ class TeesCluster:
             start, end = partitions[idx]
             partition = data[start:end]
 
-            best_qubit = None
-            best_score = -1
+            if not self.grover_qubits:
+                return
 
-            for qubit in self.grover_qubits:
-                if not qubit.is_available('grover_search'):
-                    continue
-                score = qubit.get_specialty_score('grover_search')
-                if score > best_score:
-                    best_score = score
-                    best_qubit = qubit
+            # 🌐 v2.9: раздача по idx — каждая партиция свой кубит
+            qubit = self.grover_qubits[idx % len(self.grover_qubits)]
 
-            if best_qubit is None:
-                if not self.grover_qubits:
-                    return  # нет grover-кубитов — пропускаем
-                best_qubit = self.grover_qubits[idx % len(self.grover_qubits)]
-
-            local_idx = best_qubit.search(partition, target)
+            local_idx = qubit.search(partition, target)
 
             if local_idx is not None:
                 results[idx] = start + local_idx
@@ -1720,33 +1771,20 @@ class TeesCluster:
         return (qubits_per_core - old_qpc) * self.cores
 
     def grow_by_creating(self, qubits_per_core: int) -> int:
-        """
-        🌱 v2.8: Реально расширить кластер — создать новые кубиты.
-        
-        Возвращает: сколько кубитов добавлено.
-        """
         if qubits_per_core <= self.QUBITS_PER_CORE:
             return 0
         
         old_qpc = self.QUBITS_PER_CORE
         added = 0
         
-        # 🌱 v2.8.2: Создаём пропорционально — как в _init_qubits
+        # 🌐 v2.9: все кубиты — универсальные
         for core_id in range(self.cores):
             for i in range(old_qpc, qubits_per_core):
                 qubit_id = f"Q{core_id:02d}_{i:03d}"
                 
-                tsp_count = int(qubits_per_core * 0.14)
-                grover_count = int(qubits_per_core * 0.01)
-                
-                if i < tsp_count:
-                    q = QuantumTSPQubit(qubit_id, core_id, store_best_route=self.store_best_route)
-                    self.tsp_qubits.append(q)
-                elif i < tsp_count + grover_count:
-                    q = GroverQubit(qubit_id, core_id)
-                    self.grover_qubits.append(q)
-                else:
-                    q = Qubit(qubit_id, core_id)
+                q = UniversalQubit(qubit_id, core_id, store_best_route=self.store_best_route)
+                self.tsp_qubits.append(q)
+                self.grover_qubits.append(q)
                 
                 self.qubits.append(q)
                 added += 1
