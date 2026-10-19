@@ -10127,3 +10127,426 @@ duration=60с
 
 **Дата:** 2026-10-17
 **Авторы:** Dimius0, DeepSeek
+
+### 2026-10-17 — Наблюдаем: 2 маяка — себя не считает
+
+**Наблюдение (Dimius0):**
+
+«Тут всё просто — наблюдает 2 маяка — себя не считает»
+
+**Что это значит:**
+
+Наблюдаем: 2 — A видит B и C. Себя — не считает.
+поле: 2 узлов — то же.
+Соседей: 2 — A подключён к B и C.
+
+**Всё — консистентно.**
+
+**Дата:** 2026-10-17
+**Авторы:** Dimius0, DeepSeek
+
+...Гомеостаз свободно сжимает неактивный узел - idle не должен занимать RAM; расширение происходит по событию задачи. При нехватке своей памяти или прогнозе свопа узел запрашивает помощь у соседей, а помогающий выделяет из текущего offerable (свободная RAM минус уже забронированное), бронируя блок до подписи GRANT и отвечая честным DENY, если бронь уводит его в своп. Выбор помогающего — ближайший свободный сосед. Свободный узел держит явный флаг free=true в анонсе UDP-поля и снимает его до расширения под свою задачу или ухода в своп; флаг — намерение, offerable — фактическая величина, финальное решение принимается при бронировании блока (бронь → проверка, что не уводит в своп → подпись GRANT, иначе DENY). Ищущий идёт к ближайшему по топологии узлу с free=true и ненулевым offerable, при DENY — к следующему; если свободных нет — ждёт с таймаутом, затем идёт к несвободным с меньшим offerable, и лишь потом откладывает задачу (без тихого зависания запроса).
+Симбионты образуют переменный фрактал-кластер: тот же алгоритм сборки пула (змейка по свободным, бронь при согласии) применяется рекурсивно — узел зовёт прямых симбионтов, симбионт при нехватке offerable зовёт своих, и т.д. Состав фрактала дышит вместе с входами/выходами узлов; граница проходит между симбиозом (кому доверяем помощь) и наблюдением (кого видим). Фиксируется: глубина транзита (лимит уровней), защита от циклов (запрос не возвращается к отправителю), затухание доверия с глубиной (дальний транзит дороже прямого — иначе фрактал схлопывается в глобальный пул)
+
+Цель. Построить распределённый детерминированный ИИ на когерентной сети 1.0 — систему, где распределённость не размывает детерминизм, а масштабирует его.
+
+Строительные блоки (все уже работают):
+
+Grover — точный поиск ответа в явно заданном пространстве (1M элементов за ~1–8 сек, воспроизводимо). Это ядро «мышления»: не аппроксимация, а поиск.
+
+TSP — универсальный маршрутизатор, работающий на двух масштабах одновременно: внутри задачи (обход вариантов/состояний) и в сети (змейка по симбионтам за ресурсом).
+
+Когерентное поле 1.0 — общее наблюдаемое состояние сети (кто свободен, у кого сколько offerable, какие контракты активны). Одинаковый вход → одинаковый выход, даже при распределённом вычислении.
+
+Симбиоз-фрактал — переменный фрактал-кластер: тот же алгоритм сборки пула применяется рекурсивно (узел → симбионты → симбионты симбионтов). Масштабирование через явные подписанные контракты, вклад каждого узла прослеживаем.
+
+Гомеостаз — предсказуемое поведение под нагрузкой: сжатие в idle, расширение по событию задачи, авто-запрос помощи при прогнозе свопа.
+
+Принципы:
+
+Детерминизм через прозрачность. Распределённость безопасна, когда она явная и подписанная. Каждый контракт — contract=..., signature=... — фиксирует вклад, делая результат воспроизводимым.
+
+Игнорирование, не наказание. Отказ (DENY) не создаёт память об отказе — узел снимает free и возвращается в пул сам, когда освободится.
+
+Свободный узел не держит RAM. Гомеостаз сжимает неактивный узел; расширение — по событию. Idle-сжатие и создаёт offerable для помощи.
+
+Помощь — только у симбионтов. Маршрут — змейка по свободным симбионтам (TSP-движком), радиус поля не используется → нет пересечений с дальними пулами.
+
+Бронь до подписи. Резервирование блока → проверка, что бронь не уводит в своп → подпись GRANT, иначе честный DENY.
+
+Фрактал с затуханием. Глубина транзита ограничена, защита от циклов (запрос не возвращается к отправителю), дальний транзит дороже прямого — иначе фрактал схлопывается в глобальный пул.
+
+Явная политика недобора. Если дефицит не закрыт — частичный запуск / ожидание / дробление задачи, без тихого зависания.
+
+Чего не хватает для полной картины: явного слоя композиции — протокола, который говорит: «вот задача → вот как разбить её на Grover/TSP-шаги → вот как собрать пул под неё → вот как свести результаты в один детерминированный ответ». Все остальные блоки отлажены и работают.
+
+Формула: Распределённый детерминированный ИИ = Grover (поиск) + TSP (маршрутизация задачи и ресурса) + когерентное поле (общий вход → общий выход) + симбиоз-фрактал (масштаб через подписанные контракты) + гомеостаз (предсказуемость под нагрузкой) + слой композиции (пока не построен).
+
+
+ cd C:\Users\Dim\source\repos\spectravortex
+PS C:\Users\Dim\source\repos\spectravortex> $env:TEES_FIELD_PORT = "9999"
+PS C:\Users\Dim\source\repos\spectravortex> python -m network.tees_beacon_tees TEES_SCROLL_D 8339 127.0.0.1:8333
+🏮 Запуск маяка: scroll=TEES_SCR..., port=8339
+🧮 Кластер: 48936 кубитов/ядро × 4 ядер (RAM: 0.31 GB доступно)
+
+╔══════════════════════════════════════════════════════════╗
+║            МАЯК — 427954c7f9e1dafb                    ║
+╠══════════════════════════════════════════════════════════╣
+║  Портал: 1LYiQF4Q8a4DgxWZNNf9d21c6vHnnZH1gG  ║
+║  Свечение: 1.0000                          ║
+║  Соседей: 0                           ║
+║  Глыб: 13                              ║
+╚══════════════════════════════════════════════════════════╝
+        
+📡 UDP-поле: слушаю порт 9999, излучаю в broadcast
+🌐 Поле активно: излучаю и слушаю (v2.5)
+  ⚖️ Память в норме
+🔥 Маяк поставлен! Свет распространяется...
+  ⚡ Ресурс: 0.0 (+0.0/сек) | Соседей: 0 | Глыб: 13 | Свечение: 1.0000 | 🌐 поле: 2 узлов
+  📊 Фрагментов: 0 | Симбиозов: 0 | Наблюдаем: 0 маяков | RAM: 231.2MB | 🌀 Глубина: 0 | ⏱️ 0ч 00м | 🏮 0/100
+📡 API: http://0.0.0.0:8340
+🌍>   🌱 Приглашён маяком 1FcjdADiEJhH...
+  📡 Подключён к 127.0.0.1:8333, соседей: 3
+  📡 [eced1a02] free=False offerable=1127300
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [ab7250c2] free=False offerable=168648
+  ⚡ Ресурс: 0.0 (+0.0/сек) | Соседей: 3 | Глыб: 13 | Свечение: 1.0000 | 🌐 поле: 3 узлов
+  📡 [eced1a02] task: tsp n=10000 from=1FcjdADi
+  📡 [eced1a02] free=False offerable=1127300
+  📡 [eced1a02] task: tsp n=1000000 from=1FcjdADi
+  📡 [eced1a02] partial: found=None index=None dist=12290.295106999823
+  📡 [eced1a02] free=False offerable=1127300
+  🐌 Памяти не хватает (823 MB в свопе) — сеть замедляется
+  📡 [eced1a02] partial: found=None index=None dist=122548.18048504915
+  📡 [eced1a02] free=False offerable=1127299
+  📡 [eced1a02] task: tsp n=1000000 from=1FcjdADi
+  📡 [eced1a02] partial: found=True index=999999 dist=None
+  📡 [eced1a02] free=False offerable=1127300
+  📡 [eced1a02] partial: found=None index=None dist=12290.295106999823
+  📡 [eced1a02] free=False offerable=1127300
+  📡 [cbf875f3] task: tsp n=10000 from=13dKhUwb
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] task: tsp n=1000000 from=13dKhUwb
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] partial: found=True index=99999 dist=None
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] task: tsp n=1000000 from=13dKhUwb
+  📡 [cbf875f3] partial: found=True index=999999 dist=None
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] partial: found=True index=999999 dist=None
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] task: tsp n=10000 from=13dKhUwb
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] partial: found=None index=None dist=122548.18048504915
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] task: tsp n=1000000 from=13dKhUwb
+  📡 [cbf875f3] partial: found=True index=999999 dist=None
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=335916
+  📡 [ab7250c2] free=False offerable=84324
+  📡 [ab7250c2] free=False offerable=93331
+  📡 [ab7250c2] free=False offerable=160389
+  📡 [ab7250c2] free=False offerable=214885
+  📡 [ab7250c2] free=False offerable=263230
+  📡 [ab7250c2] free=False offerable=339351
+  📡 [ab7250c2] task: tsp n=10000 from=14pTu6bP
+  📡 [ab7250c2] free=False offerable=357480
+  📡 [ab7250c2] task: tsp n=1000000 from=14pTu6bP
+  📡 [ab7250c2] partial: found=None index=None dist=12290.295106999823
+  📡 [ab7250c2] free=False offerable=357480
+  💪 218541296: +3.5 за establish_connection
+  🔥 Изъято 2.0 у 218541296 → жирок!
+  [02:01:20] 🔗 Авто-поддержка (1/3 связей): 🔷 rare! +69.0
+  📊 Фрагментов: 3 | Симбиозов: 1 | Наблюдаем: 3 маяков | RAM: 65.3MB | 🌀 Глубина: 1 | ⏱️ 0ч 05м | 🏮 0/100
+  🧘 Гомеостаз: 48936 → 24468 кубитов/ядро (освобождено 97872, idle 5.1 мин)
+  ⚡ Ресурс: 1.5 (+0.0/сек) | Соседей: 3 | Глыб: 13 | Свечение: 1.0000 | 🌐 поле: 3 узлов
+  📡 [ab7250c2] partial: found=None index=None dist=122548.18048504915
+  📡 [ab7250c2] free=False offerable=357479
+  📡 [ab7250c2] task: tsp n=1000000 from=14pTu6bP
+  📡 [ab7250c2] partial: found=True index=999999 dist=None
+  📡 [ab7250c2] free=False offerable=357480
+  📡 [ab7250c2] partial: found=None index=None dist=122548.18048504915
+  📡 [ab7250c2] free=False offerable=357480
+  📡 [ab7250c2] partial: found=None index=None dist=12290.295106999823
+  📡 [ab7250c2] free=False offerable=357480
+задача tsp 10000
+  🌱 Рост кластера: 63371 кубитов/ядро (стадия 1 → 0)
+  📦 TSP задача (10000 городов): 15adfce1...
+🌍> задача tsp 1000000
+  📦 TSP задача (1000000 городов): 5e286d46...
+🌍> задача grover 100000
+  📦 Grover задача (100000 элементов, цель 99999): da5b223b...
+🌍> задача grover 1000000
+  📦 Grover задача (1000000 элементов, цель 999999): f9feb177...
+🌍> задача tsp 1000000
+  📦 TSP задача (1000000 городов): 12e46f7f...
+🌍> задача tsp 10000
+  📦 TSP задача (10000 городов): 3d808e69...
+🌍> 
+🌍>   🔭 Звездочёт: решено 4 задач за 12.264 сек
+    🗺️ tsp: дистанция 12290.30 за 0.078 сек
+    🗺️ tsp: дистанция 122548.18 за 10.512 сек
+    🔍 grover: ✅ найден (индекс 99999) за 0.7161 сек
+    🔍 grover: ✅ найден (индекс 999999) за 0.9571 сек
+
+🌍>   🔭 Звездочёт: решено 2 задач за 10.542 сек
+    🗺️ tsp: дистанция 122548.18 за 10.003 сек
+    🗺️ tsp: дистанция 12290.30 за 0.539 сек
+задача tsp 10000
+  📦 TSP задача (10000 городов): 268fce46...
+  🔭 Звездочёт: решено 1 задач за 0.095 сек
+    🗺️ tsp: дистанция 12290.30 за 0.095 сек
+🌍> задача tsp 1000000
+  📦 TSP задача (1000000 городов): 87dce97d...
+🌍> задача grover 100000
+  📦 Grover задача (100000 элементов, цель 99999): a94e262a...
+🌍> задача grover 1000000
+  📦 Grover задача (1000000 элементов, цель 999999): 944b7376...
+🌍> задача tsp 1000000
+  📦 TSP задача (1000000 городов): e8d3870b...
+🌍> задача tsp 10000
+  📦 TSP задача (10000 городов): 64757506...
+🌍> 
+🌍>   🔭 Звездочёт: решено 3 задач за 13.693 сек
+    🗺️ tsp: дистанция 122548.18 за 10.848 сек
+    🔍 grover: ✅ найден (индекс 99999) за 1.2201 сек
+    🔍 grover: ✅ найден (индекс 999999) за 1.6247 сек
+  🔭 Звездочёт: решено 2 задач за 12.229 сек
+    🗺️ tsp: дистанция 122548.18 за 11.656 сек
+    🗺️ tsp: дистанция 12290.30 за 0.573 сек
+  📡 [eced1a02] partial: found=None index=None dist=12290.295106999823
+  📡 [eced1a02] free=False offerable=563648
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=167956
+  📡 [eced1a02] task: tsp n=1000000 from=1FcjdADi
+  📡 [eced1a02] partial: found=None index=None dist=12290.295106999823
+  📡 [eced1a02] free=False offerable=563648
+  📊 Фрагментов: 3 | Симбиозов: 1 | Наблюдаем: 3 маяков | RAM: 747.5MB | 🌀 Глубина: 1 | ⏱️ 0ч 10м | 🏮 0/100
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=563648
+  📡 [eced1a02] task: tsp n=1000000 from=1FcjdADi
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=563648
+  📡 [eced1a02] partial: found=None index=None dist=12290.295106999823
+  📡 [eced1a02] free=False offerable=563648
+  📡 [ab7250c2] partial: found=None index=None dist=12290.295106999823
+  📡 [ab7250c2] free=False offerable=178740
+задача grover 100000
+  📦 Grover задача (100000 элементов, цель 99999): 8bfd1bac...
+🌍>   🔭 Звездочёт: решено 1 задач за 1.666 сек
+    🔍 grover: ✅ найден (индекс 99999) за 1.6661 сек
+  📡 [ab7250c2] partial: found=None index=None dist=12290.295106999823
+  📡 [ab7250c2] free=False offerable=200646
+  📡 [ab7250c2] partial: found=None index=None dist=12290.295106999823
+  📡 [ab7250c2] free=False offerable=249819
+  📡 [ab7250c2] partial: found=None index=None dist=12290.295106999823
+  📡 [ab7250c2] free=False offerable=300776
+  📡 [ab7250c2] task: grover n=100000 from=14pTu6bP
+  📡 [ab7250c2] partial: found=None index=None dist=12290.295106999823
+  📡 [ab7250c2] free=False offerable=354936
+  📡 [ab7250c2] partial: found=True index=99999 dist=None
+  📡 [ab7250c2] free=False offerable=354936
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=192935
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=215313
+  📡 [cbf875f3] task: grover n=100000 from=13dKhUwb
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=223352
+  📡 [cbf875f3] task: grover n=100000 from=13dKhUwb
+  📡 [cbf875f3] partial: found=None index=None dist=12290.295106999823
+  📡 [cbf875f3] free=False offerable=223351
+  📡 [cbf875f3] partial: found=True index=99999 dist=None
+  📡 [cbf875f3] free=False offerable=223352
+  📡 [eced1a02] task: grover n=100000 from=1FcjdADi
+  📡 [eced1a02] partial: found=None index=None dist=12290.295106999823
+  📡 [eced1a02] free=False offerable=563648
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=563648
+задача grover 10000000
+  📦 Grover задача (10000000 элементов, цель 9999999): 18f7e74e...
+🌍>   🔭 Звездочёт: решено 1 задач за 16.978 сек
+    🔍 grover: ✅ найден (индекс 9999999) за 16.9781 сек
+задача grover 100000000
+  📦 Grover задача (100000000 элементов, цель 99999999): f41b1df1...
+🌍>   🧠 Оптимизация памяти: -67.4 MB (13.4%)
+  🔭 Звездочёт: решено 1 задач за 159.618 сек
+    🔍 grover: ✅ найден (индекс 99999999) за 159.6180 сек
+  📊 Фрагментов: 3 | Симбиозов: 1 | Наблюдаем: 3 маяков | RAM: 513.8MB | 🌀 Глубина: 1 | ⏱️ 0ч 17м | 🏮 0/100
+  📡 [ab7250c2] partial: found=True index=99999 dist=None
+  📡 [ab7250c2] free=False offerable=177468
+  📡 [cbf875f3] partial: found=True index=99999 dist=None
+  📡 [cbf875f3] free=False offerable=111676
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=281824
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=345087
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=427961
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=505393
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=563872
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=654260
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=707732
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=813672
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=902191
+  📡 [eced1a02] partial: found=False index=None dist=None
+  📡 [eced1a02] free=False offerable=972924
+  📡 [eced1a02] partial: found=True index=99 dist=None
+  📡 [eced1a02] free=False offerable=972924
+  📡 [eced1a02] partial: found=True index=999 dist=None
+  📡 [eced1a02] free=False offerable=972924
+  📡 [eced1a02] partial: found=True index=9999 dist=None
+  📡 [eced1a02] free=False offerable=972924
+  📡 [eced1a02] task: grover n=100000 from=1FcjdADi
+  📡 [eced1a02] partial: found=True index=9999 dist=None
+  📡 [eced1a02] free=False offerable=972924
+  📡 [eced1a02] partial: found=True index=99999 dist=None
+  📡 [eced1a02] free=False offerable=972924
+  👋 Сосед eced1a02... погас. Удаляем!
+  🧘 Гомеостаз: 63371 → 31685 кубитов/ядро (освобождено 126744, idle 6.0 мин)
+  👋 Сосед cbf875f3... погас. Удаляем!
+  👋 Сосед ab7250c2... погас. Удаляем!
+
+🛑 Получен сигнал 2. Завершаем работу...
+
+💤 Маяк погашен
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+## 2026-10-19 — Heartbeat с задачей: поле H, `need` + `🤝`, фильтр шума
+
+### Что сделано
+
+**Heartbeat — расширен `state`:**
+
+| Поле | Что | Источник |
+|---|---|---|
+| `state['task']` | Метаданные задачи (task_id, type, n_items, n_cities, from, status) | `astronomer.tasks_queue[0]` |
+| `state['partial']` | Последний результат (task_id, found, index, distance, partitions) | `astronomer.results_cache` |
+| `state['need']` | Потребность в кубах (kind, n_qubits, available) — **только если есть задачи** | `cluster.available_qubits('tsp')` + `has_tasks` |
+| `state['free']` | Свободен ли узел (намерение) | `free_tsp > 0` и своп < 500 MB |
+| `state['offerable']` | Сколько свободных TSP-кубов (фактическая величина) | `cluster.available_qubits('tsp')` |
+
+**Данные — не излучаются.** Только метаданные. Приватность. Как в журнале (12.10): «Задача — не "передаётся". Данные — у хозяина. Право — у гостя».
+
+**`need` — только когда есть задачи:**
+
+```python
+has_tasks = bool(self.astronomer.tasks_queue)
+free_tsp = self.cluster.available_qubits('tsp')
+if free_tsp < 100000 and has_tasks:
+    state['need'] = {...}
+
+    Задачи решены → need нет. Помощь — только для задач. ✅
+
+🤝 — фильтр (только при изменении):
+
+python
+sig = (task_id, partial_id, need_n, free, offerable)
+if self._last_peer_state.get(beacon_id) != sig:
+    self._last_peer_state[beacon_id] = sig
+    # печать 📡 и 🤝
+Шум — ушёл. 🤝 — 1–2 раза (не 20+). 📡 — только при изменении. ✅
+
+state['partial'] — локальный результат → results_cache:
+
+python
+if task_entry.get('status') == 'completed':
+    self.results_cache[task_entry['task_id']] = task_entry.get('result', {})
+    while len(self.results_cache) > self.MAX_RESULTS_CACHE:
+        self.results_cache.popitem(last=False)
+Результат теста — 4 узла
+Поле: 3 узла у каждого (себя не считает). ✅
+
+Задачи:
+
+Тип	N	Время	Результат
+TSP	10K	0.078–0.129	12290.30 ✅
+TSP	1M	6.9–15.4	122548.18 ✅
+Grover	100K	0.6–4.9	✅ 99999
+Grover	1M	0.9–4.4	✅ 999999
+Grover	100M	159.6	✅ 99999999
+Grover 100M — 159.6 сек (своп 935 MB). Граница железа. Нашёл. ✅
+
+need + 🤝 — работают:
+
+text
+📡 [427954c7] need: tsp x48436 (avail=51564)
+🤝 [427954c7] просит 48436 tsp, у меня 165884 — могу помочь
+C просит → B видит → B может. Поле. ✅
+
+Гомеостаз: 291018 → 145509 → 70456. ✅
+
+RAM: 1026 → 174 → 46 MB. Стабильна. ✅
+
+Симбиоз: rare +69.0. ✅
+
+Healer: «Сосед погас» × 3 → «Маяк восстановлен +5.0». ✅
+
+Что это значит
+Heartbeat — не «пульс». Heartbeat — поле H. Как в журнале (12.10): «Heartbeat — не "пульс". А — вычислительное поле». state — не «данные». «Сигнал». Излучение — не «передача». «Резонанс». ✅
+
+16 Гц — фундаментальная частота поля H (из дневника 07.09). Не зависит от железа, ОС, количества агентов. state — гармоники. ✅
+
+Подглядывание — меньше измерений. Логи — «измерение». Фильтр (if changed) — меньше измерений. Когерентность — 1.0. ✅
+
+need — «потребность», не «состояние». Задачи есть → need. Задач нет → нет. ✅
+
+Что осталось — план на завтра (2026-10-20)
+A. Grover busy — коллизия.
+
+TSP и Grover — на одном кубе (Q00_000). TSP занял → Grover → None. found=False. Фикс: wait=True в GroverQubit.search или разные диапазоны кубов (TSP → 0..N, Grover → N..2N). Одна строка — wait=True. Или — idx + offset.
+
+B. partial — «не мой» результат.
+
+state['partial'] берёт последний из results_cache. Не по task_id. Фикс: partial — только для task_id, который сейчас в работе. Одна строка — 'partial': {'task_id': ...} — из task_entry, не из results_cache.
+
+C. offerable — 📡 много.
+
+offerable меняется (591256 → 591255 → 591256). sig — включает offerable. Каждое изменение — 📡. Фикс: offerable // 1000 в sig. Одна строка.
+
+D. shrink_to — «дрейф» типов.
+
+shrink_to → hasattr → 'tsp'. Все — 'tsp'. target_grover — не применяется. Фикс: shrink_to → not q.busy (не «тип»). «Занятость». Возврат к самоназначению (02.10). Одна строка.
+
+E. save() для SkillIndex — не вызывается.
+
+AdaptiveFractal → SkillIndex → put/get → save — нигде. Фикс: save() при завершении (__del__ или atexit). Или — периодически. Одна строка.
+
+F. Сквозная экономика — beacon_id как ключ.
+
+accrue(self, ...) → str(id(self)). beacon_id — есть, но не используется. Фикс: accrue — getattr(node, 'beacon_id', str(id(node))). Одна строка. Потом — get_global_economy().
+
+G. Фрактал в бекон — beacon.fractal = AdaptiveFractal(...).
+
+astronomer.process_tasks → beacon.fractal.receive_task → _process_all_queues. Вихрь, режимы, навык — в сети. Большая работа. Потом.
+
+H. 14% активных — для Grover.
+
+Сейчас — 40 партиций (фиксировано). Не 14%. Для TSP — 14% (adaptive). Фикс: grover_search_parallel → n_partitions — от adaptive.get_optimal_percent? Или — больше (80, 160). Потом.
+
+I. Журнал — «специализация: ушли. Имена — наследие. 🤝 — фильтр. Grover — busy».
+
+Связь с предыдущим
+Дата	Принцип
+2026-10-12	Heartbeat как вычислительное поле
+2026-10-15	Пять фаз: отскок и emission работают
+2026-10-15	Три режима: рефлекс, обучение, навык
+2026-10-15	Циркуляция задач по фракталам
+2026-10-17	Три узла: работают
+2026-10-18	Экономика: сквозная, баланс = 0 (план)
+2026-10-19	Heartbeat с задачей: поле H, need + 🤝
+Дата: 2026-10-19
+Авторы: Dimius0, DeepSeek

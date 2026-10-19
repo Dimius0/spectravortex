@@ -481,6 +481,7 @@ class Beacon:
             'window': deque(maxlen=200),  # последние 200 значений glow
         }
         self.field_lock = threading.Lock()
+        self._last_peer_state = {}  # 🌐 v2.5: кэш последнего состояния соседей
         
         self.quantum_torch = QuantumTorch()
         self.memory_optimizer = MemoryOptimizer()
@@ -1088,6 +1089,23 @@ class Beacon:
                     'blocks': len(self.adventure_map),
                     'neighbors': len(self.neighbors)
                 }
+
+                # 🌐 v2.5: излучаем метаданные текущей задачи (не данные!)
+                try:
+                    if self.astronomer.tasks_queue:
+                        entry = self.astronomer.tasks_queue[0]
+                        if entry.get('status') == 'pending':
+                            t = entry.get('task', {})
+                            state['task'] = {
+                                'task_id': entry.get('task_id', ''),
+                                'type': t.get('type', ''),
+                                'n_items': t.get('n_items', 0),
+                                'n_cities': len(t.get('cities', [])),
+                                'from': entry.get('from', ''),
+                                'status': entry.get('status', ''),
+                            }
+                except Exception:
+                    pass
                 
                 if self.fractal_provider is not None:
                     try:
@@ -1096,6 +1114,47 @@ class Beacon:
                             state['fractals'] = fractals
                     except Exception:
                         pass
+
+                # 🌐 v2.5: излучаем последний частичный результат (метаданные)
+                try:
+                    if self.astronomer.results_cache:
+                        last_task_id, last_result = next(reversed(self.astronomer.results_cache.items()))
+                        state['partial'] = {
+                            'task_id': last_task_id,
+                            'found': last_result.get('found') if isinstance(last_result, dict) else None,
+                            'index': last_result.get('index') if isinstance(last_result, dict) else None,
+                            'distance': last_result.get('distance') if isinstance(last_result, dict) else None,
+                            'partitions': last_result.get('partitions') if isinstance(last_result, dict) else None,
+                        }
+                except Exception:
+                    pass
+
+                # 🌐 v2.5: излучаем потребность в кубах (только если есть задачи)
+                try:
+                    has_tasks = bool(self.astronomer.tasks_queue)
+                    free_tsp = self.cluster.available_qubits('tsp')
+                    if free_tsp < 100000 and has_tasks:
+                        state['need'] = {
+                            'kind': 'tsp',
+                            'n_qubits': 100000 - free_tsp,
+                            'available': free_tsp,
+                        }
+                except Exception:
+                    pass
+
+                # 🌐 v2.5: флаг свободного узла (готов помочь)
+                try:
+                    free_tsp = self.cluster.available_qubits('tsp')
+                    try:
+                        import psutil
+                        swap_mb = psutil.swap_memory().used / (1024 * 1024)
+                    except Exception:
+                        swap_mb = 0.0
+                    # Свободен: есть кубы и не в свопе
+                    state['free'] = (free_tsp > 0 and swap_mb < 500)
+                    state['offerable'] = free_tsp  # сколько можем предложить
+                except Exception:
+                    pass                
                 
                 try:
                     if hasattr(self, 'chat_messages') and self.chat_messages:
@@ -1360,6 +1419,42 @@ class Beacon:
                 state_data = msg.get('state', {})
                 if state_data:
                     self.healer.store_fragment(beacon_id, state_data)
+                    # 🌐 v2.5: видим, что сосед излучает (только при изменении)
+                    try:
+                        short_id = beacon_id[:8]
+                        sig = (
+                            state_data.get('task', {}).get('task_id'),
+                            state_data.get('partial', {}).get('task_id'),
+                            state_data.get('need', {}).get('n_qubits'),
+                            state_data.get('free'),
+                            state_data.get('offerable'),
+                        )
+                        if self._last_peer_state.get(beacon_id) != sig:
+                            self._last_peer_state[beacon_id] = sig
+                            if 'task' in state_data:
+                                t = state_data['task']
+                                n = t.get('n_items', 0) or t.get('n_cities', 0)
+                                print(f"  📡 [{short_id}] task: {t.get('type')} n={n} from={t.get('from', '')[:8]}")
+                            if 'partial' in state_data:
+                                p = state_data['partial']
+                                print(f"  📡 [{short_id}] partial: found={p.get('found')} index={p.get('index')} dist={p.get('distance')}")
+                            if 'need' in state_data:
+                                nd = state_data['need']
+                                print(f"  📡 [{short_id}] need: {nd.get('kind')} x{nd.get('n_qubits')} (avail={nd.get('available')})")
+                            if 'free' in state_data:
+                                print(f"  📡 [{short_id}] free={state_data['free']} offerable={state_data.get('offerable', 0)}")
+
+                            # 🌐 v2.5: реакция на потребность — предложить помощь
+                            if 'need' in state_data and state_data['need'].get('kind') == 'tsp':
+                                try:
+                                    my_free = self.cluster.available_qubits('tsp')
+                                    if my_free >= 100000:
+                                        print(f"  🤝 [{short_id}] просит {state_data['need'].get('n_qubits')} tsp, у меня {my_free} — могу помочь")
+                                except Exception:
+                                    pass
+                    except Exception as e:
+                        print(f"  ⚠️ state log: {e}")
+                    
                 sender_addr = f"{addr[0]}:{msg.get('port', addr[1])}"
                 self._add_neighbor(sender_addr)
                 # 🔗 v2.7: обновляем beacon_id → адрес

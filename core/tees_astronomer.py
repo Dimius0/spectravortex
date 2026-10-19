@@ -143,6 +143,16 @@ class AstroModule:
             else:
                 task_entry['status'] = 'unknown_type'
             
+            # 🌐 v2.5: локальный результат → results_cache (для излучения partial)
+            if task_entry.get('status') == 'completed':
+                try:
+                    self.results_cache[task_entry['task_id']] = task_entry.get('result', {})
+                    # LRU-вытеснение
+                    while len(self.results_cache) > self.MAX_RESULTS_CACHE:
+                        self.results_cache.popitem(last=False)
+                except Exception:
+                    pass
+
             # ⏱️ Время выполнения
             elapsed = time.time() - start_time
             task_entry['elapsed'] = elapsed
