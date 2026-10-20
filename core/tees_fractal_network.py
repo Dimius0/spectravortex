@@ -77,64 +77,110 @@ class Task:
 
 class Agent:
     """⚛️ Простой агент — рабочая единица фрактала."""
-    def __init__(self, agent_id: str):
+    def __init__(self, agent_id: str, cluster=None):
         self.id = agent_id
         self.busy = False
         self.tasks_done = 0
         self.coherence = 1.0
+        self.cluster = cluster  # 🌐 v2.9: мост к кластеру
     
     def solve(self, task: Task):
-        """Решение задачи."""
+        """Решение задачи — через кластер, если он есть."""
         self.busy = True
         task.status = 'solving'
-        time.sleep(0.01 * task.priority)
-        task.status = 'done'
-        self.tasks_done += 1
-        self.busy = False
+        
+        try:
+            if self.cluster is not None:
+                # 🌐 v2.9: реальное решение через кластер
+                task_data = task.data if isinstance(task.data, dict) else {}
+                task_type = task.type or task_data.get('type', 'generic')
+                
+                if task_type == 'tsp':
+                    cities = task_data.get('cities', [])
+                    if cities:
+                        result = self.cluster.solve_tsp(cities)
+                        task_data['_result'] = {
+                            'distance': result.get('distance', 0.0),
+                            'route': result.get('route', []),
+                        }
+                    else:
+                        task_data['_result'] = {'error': 'no_cities'}
+                
+                elif task_type == 'grover':
+                    n_items = task_data.get('n_items', 100000)
+                    target = task_data.get('target', n_items - 1)
+                    data = list(range(n_items))
+                    result = self.cluster.grover_search_parallel(data, target)
+                    task_data['_result'] = result
+                    del data
+                
+                elif task_type == 'sha256':
+                    import hashlib
+                    src = task_data.get('data', 'TEES task')
+                    task_data['_result'] = {'hash': hashlib.sha256(src.encode()).hexdigest()}
+                
+                else:
+                    # fallback: заглушка (для тестов)
+                    time.sleep(0.01 * task.priority)
+                    task_data['_result'] = {'status': 'stub'}
+                
+                task.data = task_data
+            else:
+                # Без кластера — заглушка (для тестов)
+                time.sleep(0.01 * task.priority)
+        finally:
+            task.status = 'done'
+            self.tasks_done += 1
+            self.busy = False
 
 
 class AgentPool:
-    """🔁 Пул агентов для переиспользования."""
-    def __init__(self, base_size: int = 3, max_agents: int = 100):
+    def __init__(self, base_size: int = 3, max_agents: int = 100, cluster=None):
         self.available: List[Agent] = []
         self.busy: List[Agent] = []
         self.base_size = base_size
         self.max_agents = max_agents
         self.total_created = 0
+        self._lock = threading.Lock()
+        self.cluster = cluster  # 🌐 v2.9: мост к кластеру
         
         for i in range(base_size):
             self._create_agent()
     
     def _create_agent(self):
-        agent = Agent(f"agent_{self.total_created}")
+        agent = Agent(f"agent_{self.total_created}", cluster=self.cluster)
         self.total_created += 1
         self.available.append(agent)
         return agent
     
     def acquire(self) -> Optional[Agent]:
-        if self.available:
-            agent = self.available.pop()
-            self.busy.append(agent)
-            return agent
-        
-        if self.total_created < self.max_agents:
-            agent = self._create_agent()
-            self.busy.append(agent)
-            return agent
-        
-        return None
+        with self._lock:
+            if self.available:
+                agent = self.available.pop()
+                self.busy.append(agent)
+                return agent
+            
+            if self.total_created < self.max_agents:
+                agent = self._create_agent()
+                self.busy.append(agent)
+                return agent
+            
+            return None
     
     def release(self, agent: Agent):
-        if agent in self.busy:
-            self.busy.remove(agent)
-            self.available.append(agent)
+        with self._lock:
+            if agent in self.busy:
+                self.busy.remove(agent)
+                self.available.append(agent)
     
     def get_available_count(self) -> int:
-        return len(self.available)
+        with self._lock:
+            return len(self.available)
     
     def shrink_to_base(self):
-        while len(self.available) > self.base_size:
-            self.available.pop()
+        with self._lock:
+            while len(self.available) > self.base_size:
+                self.available.pop()
 
 class TEESVortex:
     """
@@ -341,7 +387,8 @@ class AdaptiveFractal:
     SHRINK_IDLE_TIME = 30
     SHRINK_LOAD_THRESHOLD = 0.2
     
-    def __init__(self, fractal_id: str, depth: int = 0, max_depth: int = 5):
+    def __init__(self, fractal_id: str, depth: int = 0, max_depth: int = 5, cluster=None):
+        self.cluster = cluster  # 🌐 v2.9: мост к кластеру
         self.id = fractal_id
         self.depth = depth
         self.max_depth = max_depth
@@ -349,7 +396,8 @@ class AdaptiveFractal:
         self.time_scale = depth ** (1/2.5) if depth > 0 else 1.0
         self.vortex = TEESVortex()  # TEES-вихрь для переходов!
         max_agents = _get_adaptive_max_agents()
-        self.agent_pool = AgentPool(base_size=3, max_agents=max_agents)
+        self.agent_pool = AgentPool(base_size=3, max_agents=max_agents, cluster=cluster)
+        self._thread_semaphore = threading.Semaphore(os.cpu_count() * 2)
         self.economy = None  # Подключается родителем!
         self.resource_balance = 0.0  # Ресурс фрактала
         self.sub_fractals: List['AdaptiveFractal'] = []
@@ -400,8 +448,9 @@ class AdaptiveFractal:
                     task.data['_mode'] = mode['mode']
                     task.data['_action'] = mode['action']
                 
+                self._thread_semaphore.acquire()
                 thread = threading.Thread(
-                    target=self._solve_in_thread,
+                    target=self._solve_in_thread_wrapper,
                     args=(agent, task),
                     daemon=True
                 )
@@ -462,6 +511,13 @@ class AdaptiveFractal:
             for sub in self.sub_fractals:
                 if sub.task_queue:
                     sub._process_queue()
+                    
+                    # 🌀 v2.9: вернуть оставшиеся задачи в root, если есть свободные агенты
+                    if sub.task_queue and self.agent_pool.get_available_count() > 0:
+                        with self.agent_pool._lock:
+                            while sub.task_queue and self.agent_pool.available:
+                                self.task_queue.append(sub.task_queue.pop(0))
+                                self.metrics['tasks_received'] += 1
             
             # 4. Проверка: остались ли задачи?
             remaining = self._count_all_tasks()
@@ -499,6 +555,13 @@ class AdaptiveFractal:
             self.economy.accrue(self, 'solve_task')
             self.resource_balance = self.economy.get_balance(self)
         self.load = self._calc_load()
+
+    def _solve_in_thread_wrapper(self, agent, task):
+        """Обёртка: гарантирует release семафора в finally."""
+        try:
+            self._solve_in_thread(agent, task)
+        finally:
+            self._thread_semaphore.release()    
     
     def _calc_load(self) -> float:
         total = self.agent_pool.total_created
@@ -589,7 +652,8 @@ class AdaptiveFractal:
         new_sub = AdaptiveFractal(
             f"{self.id}_sub{len(self.sub_fractals)}",
             depth=self.depth + 1,
-            max_depth=self.max_depth
+            max_depth=self.max_depth,
+            cluster=self.cluster
         )
         self.sub_fractals.append(new_sub)
         self.metrics['growth_events'] += 1

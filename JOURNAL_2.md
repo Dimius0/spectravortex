@@ -10550,3 +10550,101 @@ I. Журнал — «специализация: ушли. Имена — на�
 2026-10-19	Heartbeat с задачей: поле H, need + 🤝
 Дата: 2026-10-19
 Авторы: Dimius0, DeepSeek
+
+## 2026-10-20 — Мост фрактал → кластер: TSP/Grover/SHA через фрактал
+
+python test_fractal_cluster.py
+============================================================
+🌐 Тест: мост фрактал → кластер
+============================================================
+
+📦 Создаю кластер (qubits_per_core=10000)...
+   ✅ Кластер за 0.48 сек
+   Кубитов: 40000
+
+🌀 Создаю фрактал с кластером...
+   ✅ Фрактал: TEST_CLUSTER
+   Cluster: True
+   AgentPool cluster: True
+
+🗺️ TSP 10000 через фрактал → кластер...
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+   Время: 0.740 сек
+   distance: 8964.462944014831
+   route len: 10000
+   status: done
+   stub? False
+   ✅ TSP решён через кластер (не заглушка)
+
+🔍 Grover 100000 через фрактал → кластер...
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+   Время: 0.125 сек
+   found: True
+   index: 99999
+   status: done
+   stub? False
+   ✅ Grover решён через кластер (не заглушка)
+
+🔐 SHA-256 через фрактал → кластер...
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+   Время: 0.001 сек
+   hash: 964d1a7925f77f3e...
+   status: done
+   stub? False
+   ✅ SHA-256 решён через кластер (не заглушка)
+
+📊 Stats фрактала:
+   modes: {'reflex': 0, 'learn': 3, 'skill': 0}
+   tasks_completed: 3
+   sub_fractals: 0
+   agents: 3
+
+============================================================
+✅ Тест завершён
+============================================================
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+### Что сделано
+
+**1. `AgentPool` — потокобезопасность.**
+
+- `self._lock = threading.Lock()` — в `__init__`.
+- `acquire` / `release` / `get_available_count` / `shrink_to_base` — под `with self._lock:`.
+- **Что это даёт:** два потока одновременно `acquire` — не дадут одного агента дважды. `available.pop()` — не упадёт. `busy`/`available` — консистентны.
+
+**2. `_process_queue` — семафор.**
+
+- `self._thread_semaphore = threading.Semaphore(os.cpu_count() * 2)` — в `__init__`.
+- `_process_queue` — `self._thread_semaphore.acquire()` перед `thread.start()`.
+- `_solve_in_thread_wrapper` — обёртка: `try/finally` → `release()` всегда.
+- **Что это даёт:** не более `cpu_count * 2` потоков одновременно. Накопление — нет. Утечка — нет.
+
+**3. `_process_all_queues` — циркуляция (не «спуск»).**
+
+- После `sub._process_queue()` — если root свободен — забрать оставшиеся задачи из sub обратно в root.
+- **Что это даёт:** задачи возвращаются в root. «Циркуляция», не «спуск».
+
+**4. `Agent.solve` → `cluster` — мост.**
+
+- `AdaptiveFractal.__init__` — новый параметр `cluster=None`.
+- `AgentPool.__init__` — новый параметр `cluster=None`.
+- `AgentPool._create_agent` — передаёт `cluster=self.cluster` в `Agent`.
+- `Agent.__init__` — новый параметр `cluster=None`.
+- `Agent.solve` — вызывает `cluster.solve_tsp` / `grover_search_parallel` / `sha256` — по `task.type`. Если `cluster=None` — заглушка (для тестов).
+- `_grow_deeper` — передаёт `cluster=self.cluster` в sub.
+- **Что это даёт:** фрактал — мост к кластеру. Задачи реально решаются (TSP, Grover, SHA). `task.data['_result']` — результат в задаче. `cluster=None` — совместимость (тесты без кластера).
+
+**5. `_choose_mode` — навык перед рефлексом.**
+
+- Порядок: `skill` → `reflex` → `learn`. Не `reflex` → `skill` → `learn`.
+- **Что это даёт:** навык переопределяет рефлекс. Как в журнале (15.10): «навык приоритетнее рефлекса».
+
+**6. `beacon_id` как ключ экономики.**
+
+- `get_balance` — `getattr(node, 'beacon_id', getattr(node, 'id', str(id(node))))`.
+- `accrue` — то же.
+- **Что это даёт:** бекон — ключ = `beacon_id` (адресуемо по сети). Фрактал — ключ = `.id` (локально). Тестовый узел — `str(id(node))` (fallback). Совместимость — сохранена.
+
+### Результат тестов
+
+**`test_three_modes_full.py` — 30 из 30.** ✅

@@ -588,7 +588,9 @@ class TEESEconomy:
             print(f"  ⚡ {node_id} отключён! ({reason})")
     
     def get_balance(self, node) -> float:
-        node_id = getattr(node, 'id', str(id(node)))
+        # 🌐 v2.9: beacon_id → id → str(id)
+        node_id = getattr(node, 'beacon_id',
+                          getattr(node, 'id', str(id(node))))
         return self.active_nodes.get(node_id, 0)
     
     def get_stats(self):
