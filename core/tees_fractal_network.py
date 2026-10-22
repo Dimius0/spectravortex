@@ -409,6 +409,9 @@ class AdaptiveFractal:
 
         # 🧠 v2.9: файл индексов — сформированный навык
         self.skill_index = SkillIndex(path=f"~/.tees_skill_index_{fractal_id}.json")
+        # 🌐 v2.9: сохранить навык при завершении процесса
+        import atexit
+        atexit.register(self.skill_index.save)
         
         self.metrics = {
             'tasks_received': 0,

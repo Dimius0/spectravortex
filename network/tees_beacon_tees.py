@@ -1115,17 +1115,23 @@ class Beacon:
                     except Exception:
                         pass
 
-                # 🌐 v2.5: излучаем последний частичный результат (метаданные)
+                # 🌐 v2.5: излучаем частичный результат ТОЛЬКО для задачи в работе
                 try:
-                    if self.astronomer.results_cache:
-                        last_task_id, last_result = next(reversed(self.astronomer.results_cache.items()))
-                        state['partial'] = {
-                            'task_id': last_task_id,
-                            'found': last_result.get('found') if isinstance(last_result, dict) else None,
-                            'index': last_result.get('index') if isinstance(last_result, dict) else None,
-                            'distance': last_result.get('distance') if isinstance(last_result, dict) else None,
-                            'partitions': last_result.get('partitions') if isinstance(last_result, dict) else None,
-                        }
+                    partial_entry = None
+                    for entry in self.astronomer.tasks_queue:
+                        if entry.get('status') in ('solving', 'pending'):
+                            partial_entry = entry
+                            break
+                    if partial_entry is not None:
+                        result = partial_entry.get('result', {})
+                        if result:
+                            state['partial'] = {
+                                'task_id': partial_entry.get('task_id', ''),
+                                'found': result.get('found') if isinstance(result, dict) else None,
+                                'index': result.get('index') if isinstance(result, dict) else None,
+                                'distance': result.get('distance') if isinstance(result, dict) else None,
+                                'partitions': result.get('partitions') if isinstance(result, dict) else None,
+                            }
                 except Exception:
                     pass
 
@@ -1150,41 +1156,39 @@ class Beacon:
                         swap_mb = psutil.swap_memory().used / (1024 * 1024)
                     except Exception:
                         swap_mb = 0.0
-                    # Свободен: есть кубы и не в свопе
                     state['free'] = (free_tsp > 0 and swap_mb < 500)
-                    state['offerable'] = free_tsp  # сколько можем предложить
+                    state['offerable'] = free_tsp
                 except Exception:
-                    pass                
+                    pass
+
+                # 🌐 v2.5: автоматический запрос помощи у соседа
+                try:
+                    if 'need' in state and state['need'].get('n_qubits', 0) > 0:
+                        need_n = state['need']['n_qubits']
+                        with self._peer_state_lock:
+                            peer_sig = dict(self._last_peer_state)
+                        for peer_id, sig in peer_sig.items():
+                            if (sig.get('free') is True
+                                    and (sig.get('offerable') or 0) >= 1000):
+                                result = self.request_memory_from_peer(
+                                    peer_id, min(need_n, 10000), 'tsp', duration=60
+                                )
+                                if result.get('type') == 'memory_grant':
+                                    print(f"  🔗 Авто-помощь: {result.get('granted')} tsp у {peer_id[:8]}")
+                                    self._last_task_time = time.time()
+                                    break
+                except Exception:
+                    pass
                 
                 try:
                     if hasattr(self, 'chat_messages') and self.chat_messages:
-                        new_messages = [
-                            m for m in self.chat_messages
-                            if m.get('time', 0) > _last_sent
-                        ]
-                        if new_messages:
-                            state['messages'] = [
-                                {
-                                    'id': m.get('id', ''),
-                                    'from': m.get('from', ''),
-                                    'from_node': m.get('from_node', ''),
-                                    'to': m.get('to', ''),
-                                    'message': m.get('message', ''),
-                                    'time': m.get('time', 0),
-                                }
-                                for m in new_messages[-20:]
-                            ]
+                        ...
                 except Exception:
                     pass
                 
                 # Адресная передача (палка)
-                self._broadcast({
-                    'type': 'heartbeat',
-                    'beacon_id': self.beacon_id,
-                    'port': self.port,
-                    'state': state
-                })
-                
+                self._broadcast({...})
+
                 # 🔧 v2.5: Излучение в поле (фанера, продольная волна)
                 self._udp_emit(state)
                 
@@ -1427,7 +1431,7 @@ class Beacon:
                             state_data.get('partial', {}).get('task_id'),
                             state_data.get('need', {}).get('n_qubits'),
                             state_data.get('free'),
-                            state_data.get('offerable'),
+                            (state_data.get('offerable') or 0) // 1000,
                         )
                         if self._last_peer_state.get(beacon_id) != sig:
                             self._last_peer_state[beacon_id] = sig

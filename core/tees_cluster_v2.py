@@ -639,7 +639,8 @@ class GroverQubit(Qubit):
 
     def search(self, data, target):
         # 🔧 v2.8.3: busy — защита от гонки
-        if not self._acquire_busy(wait=False):
+        # 🌐 v2.9: wait=True — подождать свободного куба (не терять задачу)
+        if not self._acquire_busy(wait=True, timeout=5.0):
             return None
 
         try:
@@ -1713,7 +1714,7 @@ class TeesCluster:
         """
         🧘 v2.8: Сжать кластер до qubits_per_core.
         
-        Освобождает неактивные (не busy) кубиты с конца.
+        🌐 v2.9: сжимаем только НЕ busy кубиты (не по типу).
         Активные — не трогает.
         
         Возвращает: сколько кубитов освобождено.
@@ -1731,44 +1732,20 @@ class TeesCluster:
         removed = 0
         
         with self.lock:
-            # Вычисляем ОДИН РАЗ — до цикла
-            tsp_count = len(self.tsp_qubits)
-            grover_count = len(self.grover_qubits)
-            total = len(self.qubits)
-
-            if total == 0:
+            if not self.qubits:
                 return 0
-
-            factor = target_total / total
-
-            target_tsp = max(1, int(tsp_count * factor))
-            target_grover = max(1, int(grover_count * factor))
-
-            # Проходим ОДИН РАЗ
+            
+            # 🌐 v2.9: режем только не busy, с конца (не трогаем активные)
             new_qubits = []
-            kept = {'tsp': 0, 'grover': 0, 'base': 0}
-
             for q in self.qubits:
-                if hasattr(q, 'solve_tsp'):
-                    q_type = 'tsp'
-                elif hasattr(q, 'grover_search'):
-                    q_type = 'grover'
-                else:
-                    q_type = 'base'
-                
-                target = {'tsp': target_tsp, 'grover': target_grover, 'base': 10**9}[q_type]
-                
-                if kept[q_type] < target and not q.busy:
-                    new_qubits.append(q)
-                    kept[q_type] += 1
-                elif not q.busy and removed < to_remove:
+                if removed < to_remove and not q.busy:
                     removed += 1
                 else:
                     new_qubits.append(q)
             
             self.qubits = new_qubits
             
-            # Обновляем списки специализаций
+            # Обновляем списки (те же объекты — UniversalQubit)
             self.tsp_qubits = [q for q in self.qubits if hasattr(q, 'solve_tsp')]
             self.grover_qubits = [q for q in self.qubits if hasattr(q, 'grover_search')]
             
