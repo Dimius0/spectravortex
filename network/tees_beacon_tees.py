@@ -671,6 +671,40 @@ class Beacon:
                 if glow is None:
                     continue
                 
+                # 🌐 v2.9: healer на UDP — поле, не TCP
+                if beacon_id:
+                    self.healer.heartbeat(beacon_id)
+                    state_data = msg.get('state', {})
+                    if state_data:
+                        self.healer.store_fragment(beacon_id, state_data)
+
+                        # 🌐 v2.9: 📡 в UDP (тот же фильтр, что в TCP)
+                        try:
+                            short_id = beacon_id[:8]
+                            sig = (
+                                state_data.get('task', {}).get('task_id'),
+                                state_data.get('partial', {}).get('task_id'),
+                                state_data.get('need', {}).get('n_qubits'),
+                                state_data.get('free'),
+                                (state_data.get('offerable') or 0) // 1000,
+                            )
+                            if self._last_peer_state.get(beacon_id) != sig:
+                                self._last_peer_state[beacon_id] = sig
+                                if 'task' in state_data:
+                                    t = state_data['task']
+                                    n = t.get('n_items', 0) or t.get('n_cities', 0)
+                                    print(f"  📡 [{short_id}] task: {t.get('type')} n={n} from={t.get('from', '')[:8]}")
+                                if 'partial' in state_data:
+                                    p = state_data['partial']
+                                    print(f"  📡 [{short_id}] partial: found={p.get('found')} index={p.get('index')} dist={p.get('distance')}")
+                                if 'need' in state_data:
+                                    nd = state_data['need']
+                                    print(f"  📡 [{short_id}] need: {nd.get('kind')} x{nd.get('n_qubits')} (avail={nd.get('available')})")
+                                if 'free' in state_data:
+                                    print(f"  📡 [{short_id}] free={state_data['free']} offerable={state_data.get('offerable', 0)}")
+                        except Exception:
+                            pass
+                
                 with self.field_lock:
                     self.field_state['window'].append(glow)
                     self.field_state['signals_received'] += 1
@@ -1276,7 +1310,7 @@ class Beacon:
     
     def _handle_neighbor(self, client, addr):
         try:
-            data = client.recv(8192)
+            data = client.recv(65536)  # 🌐 v2.9: 64 KB (state с task/partial/need/free/offerable + fractals + messages)            
             if data:
                 msg = json.loads(data.decode())
                 resp = self._process_signal(msg, addr)
@@ -1418,6 +1452,7 @@ class Beacon:
         
         elif t == 'heartbeat':
             beacon_id = msg.get('beacon_id', '')
+            print(f"  🔍 heartbeat от {beacon_id[:8]}")  # ← добавить
             if beacon_id:
                 self.healer.heartbeat(beacon_id)
                 state_data = msg.get('state', {})
