@@ -11058,3 +11058,41 @@ python -m network.tees_beacon_tees TEES_SCROLL_A 8333
 
 **Дата:** 2026-10-24 (дополнение)
 **Авторы:** Dimius0, DeepSeek
+
+## 2026-10-25 (дополнение) — Сохранение экономики + сверка соседями
+
+### Что сделано
+
+**1. Сохранение экономики — свой файл у каждого узла.**
+
+- `TEESEconomy.__init__(beacon_id=None)`.
+- `self._path = Path.home() / f'.tees_economy_{self.beacon_id}.json'`.
+- `_load()` — при старте. `save()` — при `atexit`.
+- `Beacon.__init__` → `TEESEconomy(beacon_id=self.beacon_id)` + `atexit.register(self.economy.save)`.
+
+**Проверено:**
+- До перезапуска: `total_energy = 20.00`, `active_nodes = 6.00`, `fat = 10.00`.
+- Файл `.tees_economy_eced1a02e06ba447.json` — есть (327 байт).
+- После перезапуска: `total_energy = 20.00`, `active_nodes = 6.00`, `fat = 10.00`. `✅ Баланс = 0`.
+- `get_power` = 7.7 (1.7 глыбы + 6.0 economy). ✅
+
+**Коммит:** `20dc2b0`.
+
+### Сверка соседями — следующий шаг
+
+- **Кэш**, не баланс. `checkpoint` + `cash_in` − `cash_out` = `active_nodes`.
+- **Не хранить всю историю** — джон маленький (4 числа).
+- **Чекпойнт** — баланс на входе в сессию.
+- **SHA256** от кэш-состояния — сосед видит хэш, не числа. Приватно.
+- **Сосед** — сверяет `cash_in` vs `tasks_completed × 10`. Если больше — накрутка.
+
+**Что делать:**
+
+1. `TEESEconomy.get_cash_state()` / `get_cash_hash()` — ~15 строк.
+2. `_checkpoint` / `_cash_in` / `_cash_out` — счётчики. ~10 строк.
+3. `state['cash_hash']` — в `heartbeat_loop`. ~5 строк.
+4. `_process_signal` → `heartbeat` — сверка хэша. ~10 строк.
+5. Тест — 2 узла, сверка.
+
+**Дата:** 2026-10-25 (дополнение)
+**Авторы:** Dimius0, DeepSeek
