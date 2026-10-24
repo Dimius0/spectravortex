@@ -1201,6 +1201,13 @@ class Beacon:
                 except Exception:
                     pass
 
+                # 🌐 v2.9: кэш-хэш (для сверки соседями)
+                try:
+                    if self.economy:
+                        state['cash_hash'] = self.economy.get_cash_hash()
+                except Exception:
+                    pass    
+
                 # 🌐 v2.5: автоматический запрос помощи у соседа
                 try:
                     if 'need' in state and state['need'].get('n_qubits', 0) > 0:
@@ -1499,6 +1506,16 @@ class Beacon:
                                     pass
                     except Exception as e:
                         print(f"  ⚠️ state log: {e}")
+
+                    # 🌐 v2.9: сверка кэш-хэша соседа
+                    try:
+                        peer_hash = state_data.get('cash_hash')
+                        if peer_hash:
+                            # Сосед прислал хэш. Сверяем с ожидаемым (пока — логируем)
+                            # TODO: полноценная сверка (checkpoint соседа + cash_in vs tasks)
+                            pass
+                    except Exception:
+                        pass    
                     
                 sender_addr = f"{addr[0]}:{msg.get('port', addr[1])}"
                 self._add_neighbor(sender_addr)

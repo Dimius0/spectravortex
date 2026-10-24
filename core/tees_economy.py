@@ -254,6 +254,11 @@ class TEESEconomy:
         self._path = Path.home() / f'.tees_economy_{self.beacon_id}.json'
         self._load()
 
+        # 🌐 v2.9: кэш-состояние (для сверки соседями)
+        self._checkpoint = self.active_nodes.get(self.beacon_id, 0.0)
+        self._cash_in = 0.0
+        self._cash_out = 0.0
+
         # 🌀 Фрактальная память (подключится позже!)
         self.transaction_memory = None
         self.error_memory = None
@@ -279,6 +284,9 @@ class TEESEconomy:
                 self.total_energy = data.get('total_energy', 0.0)
                 self.disconnected_nodes = data.get('disconnected_nodes', {})
                 self.error_accounting.total_wisdom = data.get('total_wisdom', 0.0)
+                self._checkpoint = data.get('_checkpoint', self.active_nodes.get(self.beacon_id, 0.0))
+                self._cash_in = data.get('_cash_in', 0.0)
+                self._cash_out = data.get('_cash_out', 0.0)
         except Exception:
             pass
 
@@ -298,6 +306,9 @@ class TEESEconomy:
                 'disconnected_nodes': self.disconnected_nodes,
                 'total_wisdom': self.error_accounting.total_wisdom,
                 'saved_at': time.time(),
+                '_checkpoint': self._checkpoint,
+                '_cash_in': self._cash_in,
+                '_cash_out': self._cash_out,
             }
             tmp = self._path.with_suffix(self._path.suffix + '.tmp')
             tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
@@ -354,6 +365,8 @@ class TEESEconomy:
             self.science += science_gain
 
             self.total_energy += calories
+            # 🌐 v2.9: кэш-доход за сессию
+            self._cash_in += calories
             # 🌐 v2.9: лог дохода
             self.income_log.append({
                 'action': action,
@@ -437,6 +450,9 @@ class TEESEconomy:
 
             self.active_nodes[from_id] -= amount
             self.active_nodes[to_id] = self.active_nodes.get(to_id, 0) + amount
+
+            # 🌐 v2.9: кэш-перевод (расход)
+            self._cash_out += amount
 
             # 🌐 v2.9: лог перевода
             self.expense_log.append({
@@ -673,6 +689,26 @@ class TEESEconomy:
         node_id = getattr(node, 'beacon_id',
                           getattr(node, 'id', str(id(node))))
         return self.active_nodes.get(node_id, 0)
+
+    def get_cash_state(self) -> dict:
+        """🌐 v2.9: кэш-состояние (checkpoint + cash_in + cash_out + balance)."""
+        return {
+            'checkpoint': self._checkpoint,
+            'cash_in': self._cash_in,
+            'cash_out': self._cash_out,
+            'balance': self.active_nodes.get(self.beacon_id, 0.0),
+        }
+
+    def get_cash_hash(self) -> str:
+        """🌐 v2.9: SHA256 от кэш-состояния (для сверки соседями)."""
+        state = self.get_cash_state()
+        payload = (
+            f"{state['checkpoint']:.6f}|"
+            f"{state['cash_in']:.6f}|"
+            f"{state['cash_out']:.6f}|"
+            f"{state['balance']:.6f}"
+        )
+        return hashlib.sha256(payload.encode()).hexdigest()    
     
     def get_stats(self):
         fat_pct = self.fat_reserves / self.total_energy if self.total_energy > 0 else 0
