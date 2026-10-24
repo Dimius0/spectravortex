@@ -7,7 +7,8 @@ import threading
 import hashlib
 from typing import Dict, List, Optional, Any, Set
 from dataclasses import dataclass, field
-
+import json
+from pathlib import Path
 
 @dataclass
 class Task:
@@ -193,7 +194,7 @@ class ContractRateLimiter:
 
 class TEESEconomy:
     """💎 Монистическая экономика — живой организм!"""
-    def __init__(self):
+    def __init__(self, beacon_id: str = None):
         # Органы
         self.active_nodes = {}
         self.fat_reserves = 0.0
@@ -247,6 +248,11 @@ class TEESEconomy:
         self.disconnected_nodes = {}
         
         self.lock = threading.Lock()
+        
+        # 🌐 v2.9: сохранение экономики (свой файл у каждого узла)
+        self.beacon_id = beacon_id or 'default'
+        self._path = Path.home() / f'.tees_economy_{self.beacon_id}.json'
+        self._load()
 
         # 🌀 Фрактальная память (подключится позже!)
         self.transaction_memory = None
@@ -256,6 +262,48 @@ class TEESEconomy:
         self.income_log = []   # [(action, calories, node_id, time)]
         self.expense_log = []  # [(action, amount, node_id, time)]
         self.MAX_LOG = 200
+
+    def _load(self):
+        """🌐 v2.9: загрузить экономику с диска."""
+        try:
+            if self._path.exists():
+                data = json.loads(self._path.read_text())
+                self.active_nodes = data.get('active_nodes', {})
+                self.fat_reserves = data.get('fat_reserves', 0.0)
+                self.bone_structure = data.get('bone_structure', 0.0)
+                self.blood_sugar = data.get('blood_sugar', 0.0)
+                self.education = data.get('education', 0.0)
+                self.social_fund = data.get('social_fund', 0.0)
+                self.science = data.get('science', 0.0)
+                self.wisdom = data.get('wisdom', 0.0)
+                self.total_energy = data.get('total_energy', 0.0)
+                self.disconnected_nodes = data.get('disconnected_nodes', {})
+                self.error_accounting.total_wisdom = data.get('total_wisdom', 0.0)
+        except Exception:
+            pass
+
+    def save(self):
+        """🌐 v2.9: сохранить экономику на диск (атомарно)."""
+        try:
+            data = {
+                'active_nodes': self.active_nodes,
+                'fat_reserves': self.fat_reserves,
+                'bone_structure': self.bone_structure,
+                'blood_sugar': self.blood_sugar,
+                'education': self.education,
+                'social_fund': self.social_fund,
+                'science': self.science,
+                'wisdom': self.wisdom,
+                'total_energy': self.total_energy,
+                'disconnected_nodes': self.disconnected_nodes,
+                'total_wisdom': self.error_accounting.total_wisdom,
+                'saved_at': time.time(),
+            }
+            tmp = self._path.with_suffix(self._path.suffix + '.tmp')
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+            tmp.replace(self._path)
+        except Exception:
+            pass    
     
     def accrue(self, node, action: str) -> bool:
         """Начисление = метаболизм!"""

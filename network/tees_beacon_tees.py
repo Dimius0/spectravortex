@@ -566,8 +566,11 @@ class Beacon:
 
         self.cluster = TeesCluster(beacon=self, qubits_per_core=self.qubits_per_core)
         self.astronomer = AstroModule(self)
-        self.economy = TEESEconomy()
+        self.economy = TEESEconomy(beacon_id=self.beacon_id)
         self.economy_node_id = self.beacon_id
+        # 🌐 v2.9: сохранить экономику при завершении
+        import atexit
+        atexit.register(self.economy.save)
         # 🧠 v2.9: навык — персистентный (по beacon_id)
         self.skill_index = SkillIndex(path=f"~/.tees_skill_index_{self.beacon_id}.json")
         
