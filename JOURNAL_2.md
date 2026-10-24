@@ -11260,3 +11260,26 @@ text
 
 **Дата:** 2026-10-25 (дополнение)
 **Авторы:** Dimius0, DeepSeek
+
+### 2026-10-25 (дополнение) — Одна экономика: `get_power` из `economy`
+
+**Что сделано:**
+
+- `get_power` — из `economy.get_balance(self)`. Не из глыб.
+- Глыбы (`adventure_map`) — архив. На `get_power` не влияют.
+- `verify_balance` — только `economy`. Глыбы — не проверяются.
+
+**Проверено:**
+
+- `get_power` = 13.5 (только economy, было 7.7 = 1.7 глыбы + 6.0 economy).
+- `total_energy` = 65.00. Сумма позиций = 65.00. `✅ Баланс = 0`.
+- `active_nodes` = 19.50, `fat` = 24.01, `bone` = 8.34, `blood` = 5.35, `education` = 3.25, `social` = 2.60, `science` = 1.95.
+
+**Что дальше:**
+
+1. Сверка соседями — полная (checkpoint + cash_in vs tasks_completed).
+2. `IncrementalZmeyka` — поток.
+3. F. Фрактал в бекон.
+
+**Дата:** 2026-10-25 (дополнение)
+**Авторы:** Dimius0, DeepSeek

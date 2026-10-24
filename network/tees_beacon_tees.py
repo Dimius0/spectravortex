@@ -783,27 +783,13 @@ class Beacon:
         if ck in self._balance_cache:
             return self._balance_cache[ck]
         
+        # 🌐 v2.9: одна экономика — get_power из economy (не из глыб)
         power = 0.0
-        seen = set()
-        
-        for block in self.adventure_map:
-            for trade in block.get('trades', []):
-                h = trade.get('hash', '')
-                if h in seen:
-                    continue
-                seen.add(h)
-                sender = trade.get('from', '')
-                is_network = sender.startswith('TEES_')
-                if trade.get('to') == portal:
-                    power += trade.get('amount', 0)
-                if sender == portal and not is_network:
-                    power -= trade.get('amount', 0) + trade.get('energy', 0)
-        
         if hasattr(self, 'economy') and self.economy:
             try:
-                power += self.economy.get_balance(self)
-            except:
-                pass
+                power = self.economy.get_balance(self)
+            except Exception:
+                power = 0.0
         
         self._balance_cache.clear()
         self._balance_cache[ck] = max(0.0, power)
