@@ -31,6 +31,7 @@ from network.tees_stranger_tees import Stranger
 from core.tees_cluster_v2 import TeesCluster
 from core.tees_astronomer import AstroModule
 from core.tees_economy import TEESEconomy
+from core.tees_skill_index import SkillIndex
 
 
 class QuantumTorch:
@@ -567,6 +568,8 @@ class Beacon:
         self.astronomer = AstroModule(self)
         self.economy = TEESEconomy()
         self.economy_node_id = self.beacon_id
+        # 🧠 v2.9: навык — персистентный (по beacon_id)
+        self.skill_index = SkillIndex(path=f"~/.tees_skill_index_{self.beacon_id}.json")
         
         # 🔧 v2.5: UDP-сокеты для поля
         self._field_emit_sock = None
@@ -649,7 +652,7 @@ class Beacon:
                     continue
                 
                 try:
-                    data, addr = self._field_listen_sock.recvfrom(4096)
+                    data, addr = self._field_listen_sock.recvfrom(65536)
                 except socket.timeout:
                     continue
                 except OSError:
@@ -1555,16 +1558,18 @@ class Beacon:
             
             if reserved:
                 # Авто-освобождение через duration секунд
-                # 🔧 v2.8.3: daemon=True — не держим процесс при выходе
-                timer = threading.Timer(
+                threading.Timer(
                     duration,
                     lambda cid=contract_id: self.cluster.release_reservation(cid)
-                )
-                timer.daemon = True
-                timer.start()
+                ).start()
                 
-                # Начисляем ресурс в экономике
+                # 🌐 v2.9: перевод с C (from_beacon) на B (self) за помощь
                 if self.economy:
+                    try:
+                        lend_amount = len(reserved) * 0.01  # 0.01 за куб
+                        self.economy.transfer(from_beacon, self.beacon_id, lend_amount)
+                    except Exception:
+                        pass
                     try:
                         self.economy.accrue(self, 'establish_connection')
                     except Exception:
@@ -1942,12 +1947,27 @@ class Beacon:
                         balance = self.economy.get_balance(self)
                         stats = self.economy.get_stats()
                         print(f"""
-  💎 TEES-экономика:
-     Баланс маяка: {balance:.1f}
-     Общая энергия: {stats['total_energy']:.1f}
-     Жирок: {stats['fat_reserves']:.1f}
-     Узлов: {stats['active_nodes']}
+  💎 TEES-экономика (полная):
+     ─────────────────────────────────
+     total_energy:        {stats['total_energy']:.2f}
+     ─────────────────────────────────
+     active_nodes (сумма): {sum(self.economy.active_nodes.values()):.2f}
+     баланс маяка:         {balance:.2f}
+     ─────────────────────────────────
+     fat_reserves:         {stats['fat_reserves']:.2f}
+     bone_structure:       {stats.get('bone_structure', 0):.2f}
+     blood_sugar:          {stats.get('blood_sugar', 0):.2f}
+     education:            {stats.get('education', 0):.2f}
+     social_fund:          {stats.get('social_fund', 0):.2f}
+     science:              {stats.get('science', 0):.2f}
+     wisdom:               {stats.get('wisdom', 0):.2f}
+     wisdom_from_errors:   {stats.get('wisdom_from_errors', 0):.2f}
+     ─────────────────────────────────
+     active_nodes (узлы):
                         """)
+                        for nid, bal in self.economy.active_nodes.items():
+                            print(f"       {nid}: {bal:.2f}")
+                        print(f"  ─────────────────────────────────")
                         self.economy.verify_balance()
                 
                 elif action in ['охота', 'hunt']:

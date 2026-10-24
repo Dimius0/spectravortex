@@ -251,11 +251,18 @@ class TEESEconomy:
         # 🌀 Фрактальная память (подключится позже!)
         self.transaction_memory = None
         self.error_memory = None
+
+        # 🌐 v2.9: счётчики дохода/расхода (для отладки)
+        self.income_log = []   # [(action, calories, node_id, time)]
+        self.expense_log = []  # [(action, amount, node_id, time)]
+        self.MAX_LOG = 200
     
     def accrue(self, node, action: str) -> bool:
         """Начисление = метаболизм!"""
         with self.lock:
-            node_id = getattr(node, 'id', str(id(node)))
+            # 🌐 v2.9: beacon_id → id → str(id)
+            node_id = getattr(node, 'beacon_id',
+                              getattr(node, 'id', str(id(node))))
             
             if not self.integrity.validate_action(node, action):
                 self.disconnect_node(node_id, "resource_anomaly")
@@ -266,8 +273,11 @@ class TEESEconomy:
                 tasks = 0
                 if hasattr(node, 'metrics') and isinstance(node.metrics, dict):
                     tasks = node.metrics.get('tasks_completed', 0)
+                elif hasattr(node, 'astronomer'):
+                    # 🌐 v2.9: бекон — реальные задачи из астронома
+                    tasks = getattr(node.astronomer, 'tasks_completed', 0)
                 else:
-                    tasks = getattr(node, 'blocks_mined', 0)  # Маяк!
+                    tasks = getattr(node, 'blocks_mined', 0)  # fallback
                 
                 if tasks == 0:
                     print(f"  ⛔ Нет работы! {node_id} не решал задач!")
@@ -294,7 +304,17 @@ class TEESEconomy:
             self.education += education_gain
             self.social_fund += social_gain
             self.science += science_gain
+
             self.total_energy += calories
+            # 🌐 v2.9: лог дохода
+            self.income_log.append({
+                'action': action,
+                'calories': calories,
+                'node': node_id,
+                'time': time.time(),
+            })
+            if len(self.income_log) > self.MAX_LOG:
+                self.income_log = self.income_log[-self.MAX_LOG:]
             
             # Обновляем эффективность!
             self.global_efficiency = 1.0 + (self.education / max(1, self.total_energy)) * 0.5
@@ -362,12 +382,25 @@ class TEESEconomy:
             print(f"  🔥 Изъято {excess:.1f} у {node_id} → жирок!")
     
     def transfer(self, from_id, to_id, amount) -> bool:
+        """🌐 v2.9: перевод ресурса с одного узла на другой (баланс = 0)."""
         with self.lock:
             if self.active_nodes.get(from_id, 0) < amount:
                 return False
-            
+
             self.active_nodes[from_id] -= amount
             self.active_nodes[to_id] = self.active_nodes.get(to_id, 0) + amount
+
+            # 🌐 v2.9: лог перевода
+            self.expense_log.append({
+                'action': 'transfer',
+                'amount': amount,
+                'from': from_id,
+                'to': to_id,
+                'time': time.time(),
+            })
+            if len(self.expense_log) > self.MAX_LOG:
+                self.expense_log = self.expense_log[-self.MAX_LOG:]
+
             print(f"  💸 {amount:.1f}: {from_id} → {to_id}")
             return True
     

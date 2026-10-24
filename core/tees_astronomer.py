@@ -21,6 +21,7 @@ class AstroModule:
         self.results_cache = OrderedDict()  # Кэш результатов
         self.MAX_RESULTS_CACHE = 100
         self.decision_history = []  # История решений
+        self.tasks_completed = 0  # 🌐 v2.9: счётчик решённых задач для экономики
     
     # ═══════════════════════════════════════
     # 🔍 НАБЛЮДЕНИЕ
@@ -100,6 +101,18 @@ class AstroModule:
             # ⏱️ Замер времени
             start_time = time.time()
             
+            # 🧠 v2.9: навык — из SkillIndex (по ситуации)
+            skill = None
+            try:
+                if hasattr(self.beacon, 'skill_index'):
+                    n_items = task.get('n_items', len(task.get('cities', [])))
+                    skill = self.beacon.skill_index.get({
+                        'type': task.get('type', 'generic'),
+                        'n_items': n_items,
+                    })
+            except Exception:
+                skill = None
+            
             # Выбираем метод в зависимости от типа задачи
             if task.get('type') == 'sha256':
                 data = task.get('data', 'TEES task')
@@ -163,6 +176,32 @@ class AstroModule:
                 if n_cities > 100:
                     optimal_percent = self.cluster.adaptive.get_optimal_percent(n_cities)
                     self.cluster.adaptive.record(n_cities, optimal_percent, elapsed)
+
+            # 🌐 v2.9: счётчик для экономики
+            if task_entry.get('status') == 'completed':
+                self.tasks_completed += 1
+
+            # 💎 v2.9: начисление за решённую задачу
+            if self.beacon.economy:
+                try:
+                    self.beacon.economy.accrue(self.beacon, 'solve_task')
+                except Exception:
+                    pass
+
+            # 🧠 v2.9: запомнить навык (после успеха)
+            if task_entry.get('status') == 'completed' and hasattr(self.beacon, 'skill_index'):
+                try:
+                    n_items = task.get('n_items', len(task.get('cities', [])))
+                    self.beacon.skill_index.put(
+                        {'type': task.get('type', 'generic'), 'n_items': n_items},
+                        {
+                            'cell_size_factor': 1.0,
+                            'threads': 1,
+                            'mode': 'learn',
+                        }
+                    )
+                except Exception:
+                    pass                                       
             
             results.append(task_entry)
         
