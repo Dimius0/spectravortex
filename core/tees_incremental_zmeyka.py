@@ -21,6 +21,7 @@
 # - Оптимальность dist/N (это не TSP, а порядок обхода для локальности).
 # - Идентичность order() при разных порядках прихода точек.
 
+import math
 from bisect import bisect_left, insort
 from typing import List, Tuple, Dict, Optional
 
@@ -35,7 +36,7 @@ class IncrementalZmeyka:
 
     __slots__ = (
         "n_rows", "rows", "y_edges", "index", "count",
-        "_rebuild_every", "_ops_since_rebuild",
+        "_rebuild_every", "_adds_since_rebuild",
         "_deleted", "_compact_threshold",
     )
 
@@ -54,7 +55,7 @@ class IncrementalZmeyka:
         self.index: Dict[int, Optional[Tuple[float, float]]] = {}
         self.count = 0                       # число ЖИВЫХ точек
         self._rebuild_every = max(1, int(rebuild_every))
-        self._ops_since_rebuild = 0          # вставки + удаления с последней перестройки
+        self._adds_since_rebuild = 0         # ТОЛЬКО вставки с последней перестройки
         self._deleted = 0                    # число удалённых, ещё не скомпакченных
         self._compact_threshold = max(1, int(compact_threshold))
 
@@ -71,8 +72,12 @@ class IncrementalZmeyka:
             r = self._find_row(y)
             insort(self.rows[r], (x, y, pid))
         self.count += 1
-        self._ops_since_rebuild += 1
-        self._maybe_maintain()
+        self._adds_since_rebuild += 1
+        # 1. Перестройка границ — только от вставок
+        if self._adds_since_rebuild >= self._rebuild_every:
+            self._rebuild_edges()
+        # 2. Адаптивный n_rows
+        self._maybe_resize()
         return True
 
     def remove(self, pid: int) -> bool:
@@ -82,8 +87,12 @@ class IncrementalZmeyka:
         self.index[pid] = None
         self.count -= 1
         self._deleted += 1
-        self._ops_since_rebuild += 1
-        self._maybe_maintain()
+        # Компакция: по порогу ИЛИ при перевесе мёртвых (для малых n)
+        if (self._deleted >= self.count
+                or self._deleted >= self._compact_threshold * 10):
+            self._compact()
+        # Адаптивный n_rows — после компакции (count изменился)
+        self._maybe_resize()
         return True
 
     def contains(self, pid: int) -> bool:
@@ -127,7 +136,7 @@ class IncrementalZmeyka:
             "deleted_pending": self._deleted,
             "n_rows": self.n_rows,
             "rows_used": sum(1 for r in self.rows if r),
-            "ops_since_rebuild": self._ops_since_rebuild,
+            "adds_since_rebuild": self._adds_since_rebuild,
             "index_size": len(self.index),
         }
 
@@ -138,21 +147,12 @@ class IncrementalZmeyka:
             return 0
         return bisect_left(self.y_edges, y)
 
-    def _maybe_maintain(self):
-        """Решение о перестройке / компакции / сжатии строк."""
-        # 1. Компакция удалённых
-        if self._deleted >= self._compact_threshold:
-            self._compact()
-            return
-        # 2. Перестройка границ
-        if self._ops_since_rebuild >= self._rebuild_every:
-            self._rebuild_edges()
-        # 3. Адаптивный n_rows — ограничен sqrt(n) * 2
-        import math
-        target_n_rows = max(1, int(math.sqrt(max(1, self.count))))
-        if self.n_rows < target_n_rows // 2:
+    def _maybe_resize(self):
+        """Адаптивный n_rows — ограничен sqrt(n) * 2."""
+        target = max(1, int(math.sqrt(max(1, self.count))))
+        if self.n_rows < target // 2:
             self._double_rows()
-        elif self.n_rows > target_n_rows * 2 and self.n_rows > 1:
+        elif self.n_rows > target * 2 and self.n_rows > 1:
             self._halve_rows()
 
     def _compact(self):
@@ -175,7 +175,7 @@ class IncrementalZmeyka:
 
     def _rebuild_edges(self):
         """Пересобрать y_edges и разложить точки по новым границам. O(n log n)."""
-        self._ops_since_rebuild = 0
+        self._adds_since_rebuild = 0
         # собрать только живые
         all_pts: List[Tuple[float, float, int]] = []
         idx = self.index
