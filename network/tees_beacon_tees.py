@@ -1017,6 +1017,9 @@ class Beacon:
         return candidates[h % len(candidates)]
     
     def _mine_block(self):
+        # 🌐 v2.9: глыбы законсервированы
+        if not getattr(self, '_mining_enabled', False):
+            return
         current_miner = self.get_current_miner()
         if current_miner != self.portal:
             return
@@ -2584,6 +2587,8 @@ class Beacon:
             self._adaptive_pause = 10
         else:
             self._adaptive_pause = 30
+            # 🌐 v2.9: глыбы законсервированы (пользы для сети нет, вред — есть)
+            self._mining_enabled = False
         
         if self._adaptive_pause != previous_pause:
             if self._adaptive_pause >= 120:
