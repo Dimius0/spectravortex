@@ -83,6 +83,9 @@ class Agent:
         self.tasks_done = 0
         self.coherence = 1.0
         self.cluster = cluster  # 🌐 v2.9: мост к кластеру
+
+        # 🎯 FocusCore — своё ядро с фокусом-3 (лениво)
+        self._focus_core = None
     
     def solve(self, task: Task):
         """Решение задачи — через кластер, если он есть."""
@@ -90,11 +93,39 @@ class Agent:
         task.status = 'solving'
         
         try:
-            if self.cluster is not None:
-                # 🌐 v2.9: реальное решение через кластер
-                task_data = task.data if isinstance(task.data, dict) else {}
-                task_type = task.type or task_data.get('type', 'generic')
+            # 🎯 focus — не требует кластера, FocusCore самодостаточен
+            task_data = task.data if isinstance(task.data, dict) else {}
+            task_type = task.type or task_data.get('type', 'generic')
+            
+            if task_type == 'focus':
+                print(f"  🎯 focus branch: points={len(task_data.get('points', []))}, k={task_data.get('k', 3)}")
+                points = task_data.get('points', [])
+                k = task_data.get('k', 3)
                 
+                if self._focus_core is None:
+                    from core.focus_core import FocusCore
+                    self._focus_core = FocusCore(
+                        core_id=hash(self.id) % 10000,
+                        focus_size=k,
+                    )
+                else:
+                    self._focus_core.reset()
+                
+                for i, (x, y) in enumerate(points):
+                    self._focus_core.add(x, y, i)
+                
+                removals = task_data.get('removals', [])
+                for pid in removals:
+                    self._focus_core.remove(pid)
+                
+                task_data['_result'] = {
+                    'route': self._focus_core.order(),
+                    'method': 'focus',
+                    'stats': self._focus_core.stats(),
+                }
+                task.data = task_data
+            
+            elif self.cluster is not None:
                 if task_type == 'tsp':
                     cities = task_data.get('cities', [])
                     if cities:
@@ -120,14 +151,19 @@ class Agent:
                     task_data['_result'] = {'hash': hashlib.sha256(src.encode()).hexdigest()}
                 
                 else:
-                    # fallback: заглушка (для тестов)
                     time.sleep(0.01 * task.priority)
                     task_data['_result'] = {'status': 'stub'}
                 
                 task.data = task_data
+            
             else:
-                # Без кластера — заглушка (для тестов)
                 time.sleep(0.01 * task.priority)
+        except Exception as e:
+            import traceback
+            print(f"  ❌ Agent.solve error: {e}")
+            traceback.print_exc()
+            if isinstance(task.data, dict):
+                task.data['_result'] = {'error': str(e)}
         finally:
             task.status = 'done'
             self.tasks_done += 1
@@ -545,6 +581,8 @@ class AdaptiveFractal:
         #print(f"  🔍 [{self.id}] {task.id} → {mode}")   
         
         agent.solve(task)
+        print(f"  🔍 [{self.id}] {task.id} → mode={mode}, "
+            f"result={task.data.get('_result') if isinstance(task.data, dict) else 'not_dict'}")
         self.agent_pool.release(agent)
         self.metrics['tasks_completed'] += 1
         
