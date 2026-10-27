@@ -978,6 +978,10 @@ class TeesCluster:
         self.wait_events = 0         # сколько раз задача ждала свободного кубита
         self.waiting_lock = threading.Lock()
 
+        # 🎯 FocusCore — пул ядер с фокусом-3 (лениво)
+        self._focus_cores = None
+        self._focus_cores_lock = threading.Lock()
+
     def _init_qubits(self):
         qubit_index = 0
 
@@ -1290,7 +1294,18 @@ class TeesCluster:
             b = cities[route[(k + 1) % n]]
             total += math.sqrt((a[0]-b[0])**2 + (a[1]-b[1])**2)
         
-        return {'route': route, 'distance': total, 'method': 'gradient', 'n': n}    
+        return {'route': route, 'distance': total, 'method': 'gradient', 'n': n}
+
+    def get_focus_cores(self) -> List:
+        """
+        🎯 Дать пул FocusCore — по числу ядер. Лениво создаётся.
+        Переиспользуется между задачами (сброс через .reset()).
+        """
+        with self._focus_cores_lock:
+            if self._focus_cores is None:
+                from core.focus_core import FocusCore
+                self._focus_cores = [FocusCore(i) for i in range(self.cores)]
+            return self._focus_cores        
 
     # ═══════════════════════════════════════════════════════════
     # GROVER

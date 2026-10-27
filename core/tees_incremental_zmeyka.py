@@ -38,6 +38,7 @@ class IncrementalZmeyka:
         "n_rows", "rows", "y_edges", "index", "count",
         "_rebuild_every", "_adds_since_rebuild",
         "_deleted", "_compact_threshold",
+        "_n_rebuild", "_n_compact", "_n_resize",
     )
 
     def __init__(
@@ -57,7 +58,10 @@ class IncrementalZmeyka:
         self._rebuild_every = max(1, int(rebuild_every))
         self._adds_since_rebuild = 0         # ТОЛЬКО вставки с последней перестройки
         self._deleted = 0                    # число удалённых, ещё не скомпакченных
-        self._compact_threshold = max(1, int(compact_threshold))
+        self._compact_threshold = max(1000, int(compact_threshold))
+        self._n_rebuild = 0
+        self._n_compact = 0
+        self._n_resize = 0
 
     # ---------- Публичный API ----------
 
@@ -73,26 +77,24 @@ class IncrementalZmeyka:
             insort(self.rows[r], (x, y, pid))
         self.count += 1
         self._adds_since_rebuild += 1
-        # 1. Перестройка границ — только от вставок
+        # 1. Перестройка границ — пропорционально n, но не больше 10K.
+        self._rebuild_every = max(100, min(50_000, self.count // 4))
         if self._adds_since_rebuild >= self._rebuild_every:
             self._rebuild_edges()
-        # 2. Адаптивный n_rows
-        self._maybe_resize()
+        # 2. Адаптивный n_rows — раз в 100 операций, не каждую
+        if self.count % 100 == 0:
+            self._maybe_resize()
         return True
 
-    def remove(self, pid: int) -> bool:
-        """Ленивое удаление. O(1). Реальная чистка — в _compact."""
+    def remove(self, pid):
         if self.index.get(pid) is None:
             return False
         self.index[pid] = None
         self.count -= 1
         self._deleted += 1
-        # Компакция: по порогу ИЛИ при перевесе мёртвых (для малых n)
-        if (self._deleted >= self.count
-                or self._deleted >= self._compact_threshold * 10):
-            self._compact()
-        # Адаптивный n_rows — после компакции (count изменился)
-        self._maybe_resize()
+        # Компакция — НЕ здесь. remove должен быть O(1) всегда.
+        # Мёртвые записи не мешают order() (он проверяет idx.get(pid)).
+        # Компакция — в _rebuild_edges (там уже O(n log n), заодно почистит).
         return True
 
     def contains(self, pid: int) -> bool:
@@ -138,6 +140,9 @@ class IncrementalZmeyka:
             "rows_used": sum(1 for r in self.rows if r),
             "adds_since_rebuild": self._adds_since_rebuild,
             "index_size": len(self.index),
+            "n_rebuild": self._n_rebuild,
+            "n_compact": self._n_compact,
+            "n_resize": self._n_resize,
         }
 
     # ---------- Внутреннее ----------
@@ -158,6 +163,7 @@ class IncrementalZmeyka:
     def _compact(self):
         """Удалить скомпакченные (pid=None) из rows. O(n)."""
         idx = self.index
+        self._n_compact += 1
         new_rows: List[List[Tuple[float, float, int]]] = []
         for row in self.rows:
             if not row:
@@ -170,13 +176,25 @@ class IncrementalZmeyka:
             del idx[pid]
         self.rows = new_rows
         self._deleted = 0
-        # после компакции — пересобрать границы (могли опустеть строки)
-        self._rebuild_edges()
+        # после компакции — НЕ пересобираем границы.
+        # y_edges пересоберутся по расписанию _rebuild_every в add.
+        # Пустые строки не страшны: order() их пропускает, _find_row работает
 
     def _rebuild_edges(self):
         """Пересобрать y_edges и разложить точки по новым границам. O(n log n)."""
         self._adds_since_rebuild = 0
+        self._n_rebuild += 1
         # собрать только живые
+        # Компакция — здесь, где и так O(n log n).
+        # Чистим мёртвых из index и rows, чтобы память не росла.
+        if self._deleted > 0:
+            idx = self.index
+            dead = [pid for pid, v in idx.items() if v is None]
+            for pid in dead:
+                del idx[pid]
+            # rows почистятся ниже — all_pts собирает только живых,
+            # а self.rows перезапишется в конце.
+            self._deleted = 0
         all_pts: List[Tuple[float, float, int]] = []
         idx = self.index
         for row in self.rows:
@@ -212,11 +230,13 @@ class IncrementalZmeyka:
 
     def _double_rows(self):
         """Удвоить n_rows. Точки переразложатся в _rebuild_edges."""
+        self._n_resize += 1
         self.n_rows *= 2
         self._rebuild_edges()
 
     def _halve_rows(self):
         """Уменьшить n_rows вдвое (не ниже 1)."""
+        self._n_resize += 1
         new_n = max(1, self.n_rows // 2)
         if new_n == self.n_rows:
             return
