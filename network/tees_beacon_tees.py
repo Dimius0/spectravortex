@@ -566,6 +566,7 @@ class Beacon:
 
         self.cluster = TeesCluster(beacon=self, qubits_per_core=self.qubits_per_core)
         self.astronomer = AstroModule(self)
+
         self.economy = TEESEconomy(beacon_id=self.beacon_id)
         self.economy_node_id = self.beacon_id
         # 🌐 v2.9: сохранить экономику при завершении
@@ -573,6 +574,17 @@ class Beacon:
         atexit.register(self.economy.save)
         # 🧠 v2.9: навык — персистентный (по beacon_id)
         self.skill_index = SkillIndex(path=f"~/.tees_skill_index_{self.beacon_id}.json")
+
+        # 🌀 Фрактал — нервная система узла
+        from core.tees_fractal_network import AdaptiveFractal
+        self.fractal = AdaptiveFractal(
+            f"beacon_{self.beacon_id[:8]}",
+            max_depth=3,
+            cluster=self.cluster,
+        )
+        # 🌀 v2.10: фрактал использует общую экономику и навык узла
+        self.fractal.economy = self.economy
+        self.fractal.skill_index = self.skill_index
         
         # 🔧 v2.5: UDP-сокеты для поля
         self._field_emit_sock = None
@@ -1120,8 +1132,21 @@ class Beacon:
                 }
 
                 # 🌐 v2.5: излучаем метаданные текущей задачи (не данные!)
+                # 🌀 v2.10: из фрактала, если есть; иначе — из astronomer
                 try:
-                    if self.astronomer.tasks_queue:
+                    fractal_queue = getattr(self.fractal, 'task_queue', None) if hasattr(self, 'fractal') else None
+                    if fractal_queue:
+                        ft = fractal_queue[0]
+                        t_data = ft.data if isinstance(ft.data, dict) else {}
+                        state['task'] = {
+                            'task_id': ft.id,
+                            'type': ft.type,
+                            'n_items': t_data.get('n_items', 0),
+                            'n_cities': len(t_data.get('cities', [])),
+                            'from': 'fractal',
+                            'status': 'pending',
+                        }
+                    elif self.astronomer.tasks_queue:
                         entry = self.astronomer.tasks_queue[0]
                         if entry.get('status') == 'pending':
                             t = entry.get('task', {})

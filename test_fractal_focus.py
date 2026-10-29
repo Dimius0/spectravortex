@@ -54,6 +54,39 @@ def test_fractal_focus(n=10000, n_agents=4):
     print(f"    ✅ Все проверки пройдены")
     return t_elapsed, len(route)
 
+def test_beacon_focus():
+    """Интеграция: Beacon → Astronomer → Fractal → Agent → FocusCore."""
+    from network.tees_beacon_tees import Beacon
+
+    b = Beacon('TEES_SCROLL_TEST', port=8333, test_mode=True)
+
+    points = [(random.random() * 100, random.random() * 100) for _ in range(1000)]
+    task = {'type': 'focus', 'points': points, 'k': 3}
+
+    t0 = time.perf_counter()
+    task_id = b.astronomer.receive_task(task, 'test')
+    b.astronomer.process_tasks()
+    t_elapsed = time.perf_counter() - t0
+
+    # Результат — в results_cache
+    result = b.astronomer.results_cache.get(task_id, {})
+    route = result.get('route', [])
+    stats = result.get('stats', {})
+
+    print(f"\n  Beacon → FocusCore:")
+    print(f"    task_id: {task_id[:8]}")
+    print(f"    route: {len(route)} точек")
+    print(f"    method: {result.get('method')}")
+    print(f"    stats: {stats}")
+    print(f"    Время: {t_elapsed:.4f}s")
+
+    assert len(route) == 3, f"Фокус должен быть 3, а не {len(route)}"
+    assert result.get('method') == 'focus', f"Метод не focus: {result.get('method')}"
+    assert stats.get('focused') == 3, f"focused != 3: {stats.get('focused')}"
+
+    print(f"    ✅ Все проверки пройдены")
+    return t_elapsed, len(route)    
+
 
 if __name__ == '__main__':
     print("=" * 60)
@@ -68,5 +101,11 @@ if __name__ == '__main__':
     
     # Большой N — проверка масштабирования
     test_fractal_focus(200000, n_agents=4)
+    
+    # Интеграция через Beacon
+    print("\n" + "=" * 60)
+    print("🌐 Интеграция: Beacon → Astronomer → Fractal → Agent → FocusCore")
+    print("=" * 60)
+    test_beacon_focus()
     
     print("\n✅ Готово.")

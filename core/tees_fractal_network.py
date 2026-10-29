@@ -6,8 +6,12 @@ import math
 import threading
 from typing import List, Dict, Optional, Any
 from dataclasses import dataclass, field
-from tees_economy import TEESEconomy
-from tees_skill_index import SkillIndex
+try:
+    from .tees_economy import TEESEconomy
+    from .tees_skill_index import SkillIndex
+except ImportError:
+    from tees_economy import TEESEconomy
+    from tees_skill_index import SkillIndex
 
 
 # ═══════════════════════════════════════

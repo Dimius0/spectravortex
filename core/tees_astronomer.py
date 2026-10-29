@@ -94,13 +94,47 @@ class AstroModule:
     def process_tasks(self):
         """Обработать очередь задач."""
         results = []
-        
+
         for task_entry in self.tasks_queue[:10]:
             task = task_entry['task']
-            
+
             # ⏱️ Замер времени
             start_time = time.time()
-            
+
+            # 🌀 Фрактал — для focus (и потом — для всего)
+            if hasattr(self.beacon, 'fractal') and self.beacon.fractal is not None \
+               and task.get('type') == 'focus':
+                from core.tees_fractal_network import Task as FractalTask
+                fractal_task = FractalTask(
+                    id=task_entry['task_id'],
+                    type='focus',
+                    priority=task.get('priority', 1),
+                    data=dict(task),
+                )
+                self.beacon.fractal.receive_task(fractal_task)
+                self.beacon.fractal._process_all_queues()
+                result = fractal_task.data.get('_result') if isinstance(fractal_task.data, dict) else None
+                if result is not None:
+                    task_entry['result'] = result
+                    task_entry['status'] = 'completed'
+                    self.tasks_completed += 1
+                    if self.beacon.economy:
+                        try:
+                            self.beacon.economy.accrue(self.beacon, 'solve_task')
+                        except Exception:
+                            pass
+                    try:
+                        self.results_cache[task_entry['task_id']] = result
+                        while len(self.results_cache) > self.MAX_RESULTS_CACHE:
+                            self.results_cache.popitem(last=False)
+                    except Exception:
+                        pass
+                else:
+                    task_entry['status'] = 'failed'
+                task_entry['elapsed'] = time.time() - start_time
+                results.append(task_entry)
+                continue
+
             # 🧠 v2.9: навык — из SkillIndex (по ситуации)
             skill = None
             try:
@@ -112,7 +146,7 @@ class AstroModule:
                     })
             except Exception:
                 skill = None
-            
+
             # Выбираем метод в зависимости от типа задачи
             if task.get('type') == 'sha256':
                 data = task.get('data', 'TEES task')
@@ -123,44 +157,41 @@ class AstroModule:
             elif task.get('type') == 'grover':
                 n_items = task.get('n_items', 100000)
                 target = task.get('target', n_items - 1)
-                
+
                 data = list(range(n_items))
-                
+
                 result = self.cluster.grover_search_parallel(data, target)
-                
+
                 task_entry['result'] = result
                 task_entry['status'] = 'completed'
 
             elif task.get('type') == 'tsp':
                 cities = task.get('cities', [])
                 n_cities = len(cities)
-                
+
                 if n_cities > 100:
-                    # 🧠 Спросим автомат, сколько агентов использовать
                     optimal_percent = self.cluster.adaptive.get_optimal_percent(
-                        n_cities, 
+                        n_cities,
                         current_coh=self.beacon.glow
                     )
-                    
                     result = self.cluster.solve_tsp_massive_parallel(
-                        cities, 
+                        cities,
                         agents_percent=optimal_percent
                     )
                 elif n_cities > 50:
                     result = self.cluster.solve_tsp_parallel(cities, n_partitions=10)
                 else:
                     result = self.cluster.solve_tsp(cities)
-                
+
                 task_entry['result'] = result
                 task_entry['status'] = 'completed'
             else:
                 task_entry['status'] = 'unknown_type'
-            
-            # 🌐 v2.5: локальный результат → results_cache (для излучения partial)
+
+            # 🌐 v2.5: локальный результат → results_cache
             if task_entry.get('status') == 'completed':
                 try:
                     self.results_cache[task_entry['task_id']] = task_entry.get('result', {})
-                    # LRU-вытеснение
                     while len(self.results_cache) > self.MAX_RESULTS_CACHE:
                         self.results_cache.popitem(last=False)
                 except Exception:
@@ -169,7 +200,7 @@ class AstroModule:
             # ⏱️ Время выполнения
             elapsed = time.time() - start_time
             task_entry['elapsed'] = elapsed
-            
+
             # Записываем в адаптивный автомат для TSP
             if task.get('type') == 'tsp' and task_entry['status'] == 'completed':
                 n_cities = len(cities)
@@ -201,13 +232,13 @@ class AstroModule:
                         }
                     )
                 except Exception:
-                    pass                                       
-            
+                    pass
+
             results.append(task_entry)
-        
+
         # Убираем обработанные из очереди
         self.tasks_queue = [t for t in self.tasks_queue if t['status'] == 'pending']
-        
+
         return results
     
     # ═══════════════════════════════════════
