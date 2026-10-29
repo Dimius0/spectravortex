@@ -11726,3 +11726,141 @@ PS C:\Users\Dim\source\repos\spectravortex>
 **Дата:** 2026-10-28
 **Авторы:** Dimius0, DeepSeek
 **Файлы:** `core/focus_core.py`, `test_focus_core.py`, `test_fractal_focus.py`
+
+ python test_fractal_focus.py
+============================================================
+🌀 Интеграция: фрактал → агент → FocusCore
+============================================================
+  🎯 focus branch: points=1000, k=3
+  🔍 [test_focus] focus_test → mode=learn, result={'route': [0, 1, 2], 'method': 'focus', 'stats': {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 1000, 'focus_size': 3, 'swap_size': 30}}
+
+  N=1000, агентов=2:
+    Задача: type=focus, status=done
+    Результат: route=3 точек, method=focus
+    Stats: {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 1000, 'focus_size': 3, 'swap_size': 30}
+    Время: 0.0036s
+    Агентов создано: 3
+    ✅ Все проверки пройдены
+  🎯 focus branch: points=100000, k=3
+  🔍 [test_focus] focus_test → mode=learn, result={'route': [0, 1, 2], 'method': 'focus', 'stats': {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 100000, 'focus_size': 3, 'swap_size': 30}}
+
+  N=100000, агентов=4:
+    Задача: type=focus, status=done
+    Результат: route=3 точек, method=focus
+    Stats: {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 100000, 'focus_size': 3, 'swap_size': 30}
+    Время: 0.1051s
+    Агентов создано: 3
+    ✅ Все проверки пройдены
+  🎯 focus branch: points=200000, k=3
+  🔍 [test_focus] focus_test → mode=learn, result={'route': [0, 1, 2], 'method': 'focus', 'stats': {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 200000, 'focus_size': 3, 'swap_size': 30}}
+
+  N=200000, агентов=4:
+    Задача: type=focus, status=done
+    Результат: route=3 точек, method=focus
+    Stats: {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 200000, 'focus_size': 3, 'swap_size': 30}
+    Время: 0.1878s
+    Агентов создано: 3
+    ✅ Все проверки пройдены
+
+============================================================
+🌐 Интеграция: Beacon → Astronomer → Fractal → Agent → FocusCore
+============================================================
+🧮 Кластер: 236554 кубитов/ядро × 4 ядер (RAM: 1.50 GB доступно)
+  🎯 focus branch: points=1000, k=3
+  🔍 [beacon_0357eddb] c4bbafa6f2b08648 → mode=learn, result={'route': [0, 1, 2], 'method': 'focus', 'stats': {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 1000, 'focus_size': 3, 'swap_size': 30}}
+  💪 beacon_0357eddb: +7.0 за solve_task
+  🧬 Много жирка (36.7%)! Инвестируем!
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+  💪 0357eddb0c8361bf: +7.1 за solve_task
+  🔥 Изъято 1.1 у 0357eddb0c8361bf → жирок!
+
+  Beacon → FocusCore:
+    task_id: c4bbafa6
+    route: 3 точек
+    method: focus
+    stats: {'core_id': 6847, 'focused': 3, 'swap': 30, 'total': 1000, 'focus_size': 3, 'swap_size': 30}
+    Время: 0.0028s
+    ✅ Все проверки пройдены
+
+✅ Готово.
+
+## 2026-10-29 — Фрактал в бекон: нервная система узла
+
+### Что сделано
+
+**Интеграция `AdaptiveFractal` в `Beacon` — 5 шагов.**
+
+| Шаг | Что | Файл |
+|---|---|---|
+| 1 | `Beacon.fractal = AdaptiveFractal(...)` | `network/tees_beacon_tees.py` |
+| 2 | `Astronomer.process_tasks` → `focus` через фрактал | `core/tees_astronomer.py` |
+| 3 | `heartbeat_loop` → `state['task']` из фрактала | `network/tees_beacon_tees.py` |
+| 4 | `fractal.economy` / `fractal.skill_index` — связаны | `network/tees_beacon_tees.py` |
+| 5 | Тест — цепочка работает | `test_fractal_focus.py` |
+
+**`try/except` импорты** в `core/tees_fractal_network.py`:
+```python
+try:
+    from .tees_economy import TEESEconomy
+    from .tees_skill_index import SkillIndex
+except ImportError:
+    from tees_economy import TEESEconomy
+    from tees_skill_index import SkillIndex
+Работает и как модуль (from core.tees_fractal_network import ...), и как скрипт (python tees_fractal_network.py).
+
+Результат — test_fractal_focus.py
+Прямой фрактал:
+
+N	route	method	Время
+1 000	3	focus	0.0036с
+100 000	3	focus	0.1051с
+200 000	3	focus	0.1878с
+Через Beacon:
+
+text
+task_id: c4bbafa6
+route: 3 точек
+method: focus
+stats: {'focused': 3, 'swap': 30, 'total': 1000}
+Время: 0.0028s
+💪 beacon_0357eddb: +7.0 за solve_task
+🌀 Циркуляция: 1 раундов
+✅ Все проверки пройдены
+Цепочка: Beacon → Astronomer.process_tasks → fractal.receive_task → Agent.solve → FocusCore → results_cache → Beacon. ✅
+
+Что это значит
+Фрактал — не «ещё один модуль». Он — нервная система узла:
+
+Автоматизм — режимы (reflex / learn / skill).
+
+Рефлексы — фокус дышит (O(3)).
+
+Координация — циркуляция задач (root ↔ sub).
+
+Когерентность — экономика/навык — общие.
+
+Сеть — не «кластер». А — «организм». Задачи — через поле. Не «в обход».
+
+Связь с предыдущим
+Дата	Принцип
+2026-10-12	Heartbeat как вычислительное поле
+2026-10-14	Три режима: рефлекс, обучение, навык
+2026-10-15	Циркуляция задач по фракталам
+2026-10-20	Мост фрактал → кластер
+2026-10-28	FocusCore: фокус-3 + своп. O(3)
+2026-10-29	Фрактал в бекон: нервная система узла
+Что дальше
+Фрактал для TSP/Grover/SHA — не только focus.
+
+Фрактал с несколькими агентами — параллельно.
+
+state['partial'] из фрактала — heartbeat.
+
+MemoryExchange через фрактал — grant/deny.
+
+Ключевая формулировка
+Фрактал в сети — это не «ещё один модуль». Это — «нервная система». Автоматизм (режимы), рефлексы (поток), координация (симбиоз), когерентность (поле) — одно. Не «четыре функции». А — «одно тело».
+
+Дата: 2026-10-29
+Авторы: Dimius0, DeepSeek
+Коммит: 0c12b28
