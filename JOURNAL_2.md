@@ -12130,3 +12130,78 @@ fat_reserves: 38.68
 
 **Дата:** 2026-10-30
 **Авторы:** Dimius0, DeepSeek
+
+## 2026-10-30 (дополнение) — Молча: гомеостаз без «налога». Два ключа → один баланс
+
+### Что сделано
+
+**1. «Молча» — убрать «изъято» и «много жирка»** (`core/tees_economy.py`):
+- `_check_concentration` — `print` **закомментирован**.
+- `_maintain_homeostasis` — `print` **закомментирован**.
+- **Логи** — **чистые**: только `💪 ... +7.0 за solve_task`.
+
+**2. `get_balance` — Вариант 3** (`core/tees_economy.py`):
+```python
+def get_balance(self, node) -> float:
+    node_id = getattr(node, 'beacon_id', getattr(node, 'id', str(id(node))))
+    total = self.active_nodes.get(node_id, 0)
+    if hasattr(node, 'fractal') and node.fractal is not None:
+        fractal_id = getattr(node.fractal, 'id', None)
+        if fractal_id and fractal_id != node_id:
+            total += self.active_nodes.get(fractal_id, 0)
+    return total
+
+    Два ключа сохранены (eced1a02e06ba447 + beacon_eced1a02).
+
+get_balance(b) — сумма обоих ( 9.0 ).
+
+verify_balance — 0 (сумма всех позиций).
+
+Результат — три узла (A, B, C)
+Логи — чистые:
+
+text
+💪 eced1a02e06ba447: +7.0 за solve_task
+💪 eced1a02e06ba447: +7.0 за solve_task
+...
+Без «изъято». Без «много жирка». ✅
+
+focus — через консоль:
+
+text
+задача focus 1000
+  📦 Focus задача (1000 точек, k=3): cdf48b48...
+  🎯 focus branch: points=1000, k=3
+  🔍 ... result={'route': [0,1,2], 'method': 'focus', ...}
+  💪 beacon_eced1a02: +7.3 за solve_task
+  🌀 Циркуляция: 1 раундов
+  ⏱️ focus: 0.104 сек (completed)
+Экономика — ✅ Баланс = 0:
+
+text
+active_nodes:
+  eced1a02e06ba447: 78.00   ← бекон
+  beacon_eced1a02:  28.90   ← фрактал
+✅ Баланс = 0! Всё сходится!
+get_balance — Вариант 3:
+
+text
+beacon: 0357eddb0c8361bf balance: 9.0
+fractal: beacon_0357eddb balance: 9.0
+verify: True
+Что это значит
+«Молча» — психологически лучше ( не «налог», а «гомеостаз» ). Логи — чище.
+
+Два ключа — сохранены ( разделение видно ). get_balance — сумма ( Вариант 3 ). verify_balance — 0 ( инвариант ).
+
+Связь с предыдущим
+Дата	Принцип
+2026-10-24	Экономика: прозрачность, единство, контроль соседями
+2026-10-25	Сохранение экономики + сверка соседями
+2026-10-30	A/B/C/D/E: фрактал в сети. Три узла. focus через консоль
+2026-10-30 (доп)	Молча: гомеостаз без «налога». Два ключа → один баланс
+Ключевая формулировка
+«Жирок» — не «налог». «Гомеостаз» — молча. Пользователь видит «+7.0», не «изъято».** Психологически — лучше.** По факту — то же.** verify_balance — 0.**
+
+Дата: 2026-10-30 (дополнение)
+Авторы: Dimius0, DeepSeek

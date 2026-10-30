@@ -411,7 +411,9 @@ class TEESEconomy:
             self.metabolic_rates['fat_storage'] -= 0.01
             self.metabolic_rates['muscle_growth'] += 0.01
             self._invest_fat_in_growth()
-            print(f"  🧬 Много жирка ({fat_pct*100:.1f}%)! Инвестируем!")
+            # 🌿 Молча — гомеостаз (не «налог»)
+            # print — только в отладке
+            # print(f"  🌿 Гомеостаз: жирок {fat_pct*100:.1f}% → инвестиции")
         
         # НОРМАЛИЗАЦИЯ с защитой от отрицательных!
         for key in self.metabolic_rates:
@@ -440,7 +442,9 @@ class TEESEconomy:
             excess = node_balance - max_allowed
             self.active_nodes[node_id] = max_allowed
             self.fat_reserves += excess
-            print(f"  🔥 Изъято {excess:.1f} у {node_id} → жирок!")
+            # 🌿 Молча — перераспределение (не «налог»)
+            # print — только в отладке (если надо)
+            # print(f"  🌿 {excess:.1f} → жирок ({node_id})")
     
     def transfer(self, from_id, to_id, amount) -> bool:
         """🌐 v2.9: перевод ресурса с одного узла на другой (баланс = 0)."""
@@ -688,7 +692,13 @@ class TEESEconomy:
         # 🌐 v2.9: beacon_id → id → str(id)
         node_id = getattr(node, 'beacon_id',
                           getattr(node, 'id', str(id(node))))
-        return self.active_nodes.get(node_id, 0)
+        total = self.active_nodes.get(node_id, 0)
+        # 🌿 v2.10: плюс фрактал, если это бекон (два ключа → один баланс)
+        if hasattr(node, 'fractal') and node.fractal is not None:
+            fractal_id = getattr(node.fractal, 'id', None)
+            if fractal_id and fractal_id != node_id:
+                total += self.active_nodes.get(fractal_id, 0)
+        return total
 
     def get_cash_state(self) -> dict:
         """🌐 v2.9: кэш-состояние (checkpoint + cash_in + cash_out + balance)."""
