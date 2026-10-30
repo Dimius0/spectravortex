@@ -118,11 +118,7 @@ class AstroModule:
                     task_entry['result'] = result
                     task_entry['status'] = 'completed'
                     self.tasks_completed += 1
-                    if self.beacon.economy:
-                        try:
-                            self.beacon.economy.accrue(self.beacon, 'solve_task')
-                        except Exception:
-                            pass
+                    # 💎 accrue — в фрактале (_solve_in_thread), не здесь
                     try:
                         self.results_cache[task_entry['task_id']] = result
                         while len(self.results_cache) > self.MAX_RESULTS_CACHE:
