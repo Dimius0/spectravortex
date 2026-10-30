@@ -101,24 +101,28 @@ class AstroModule:
             # ⏱️ Замер времени
             start_time = time.time()
 
-            # 🌀 Фрактал — для focus (и потом — для всего)
-            if hasattr(self.beacon, 'fractal') and self.beacon.fractal is not None \
-               and task.get('type') == 'focus':
+            # 🌀 Фрактал — для всех задач (TSP/Grover/SHA/focus)
+            if hasattr(self.beacon, 'fractal') and self.beacon.fractal is not None:
                 from core.tees_fractal_network import Task as FractalTask
                 fractal_task = FractalTask(
                     id=task_entry['task_id'],
-                    type='focus',
+                    type=task.get('type', 'generic'),
                     priority=task.get('priority', 1),
                     data=dict(task),
                 )
                 self.beacon.fractal.receive_task(fractal_task)
                 self.beacon.fractal._process_all_queues()
+
                 result = fractal_task.data.get('_result') if isinstance(fractal_task.data, dict) else None
                 if result is not None:
                     task_entry['result'] = result
                     task_entry['status'] = 'completed'
                     self.tasks_completed += 1
-                    # 💎 accrue — в фрактале (_solve_in_thread), не здесь
+                    if self.beacon.economy:
+                        try:
+                            self.beacon.economy.accrue(self.beacon, 'solve_task')
+                        except Exception:
+                            pass
                     try:
                         self.results_cache[task_entry['task_id']] = result
                         while len(self.results_cache) > self.MAX_RESULTS_CACHE:
