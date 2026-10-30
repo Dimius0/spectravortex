@@ -574,16 +574,13 @@ class AdaptiveFractal:
         print(f"  🌀 Циркуляция: {round_num} раундов, обработано {round_num} раз")            
     
     def _solve_in_thread(self, agent, task):
-        """Решение задачи в отдельном потоке.
-        
-        🧠 v2.9: режим — из task.data['_mode'].
-        """
         mode = 'unknown'
         if isinstance(task.data, dict):
             mode = task.data.get('_mode', 'unknown')
 
-        #print(f"  🔍 [{self.id}] {task.id} → {mode}")   
-        
+        # 🌪️ Вихрь — перед решением (tees на каждой задаче)
+        task = self.vortex.pass_through(task, self.time_scale, self.time_scale)
+
         agent.solve(task)
         print(f"  🔍 [{self.id}] {task.id} → mode={mode}, "
             f"result={task.data.get('_result') if isinstance(task.data, dict) else 'not_dict'}")
@@ -752,23 +749,41 @@ class AdaptiveFractal:
             other.neighbors.append(self)
     
     def _request_neighbors(self):
+        """🌀 v2.10: передача через симбионтов (фрактал фракталов)."""
+        if not self.task_queue:
+            return
+
+        # 1. Прямые соседи — если свободны
         for neighbor in self.neighbors:
-            if neighbor.load < 0.7 and self.task_queue:
+            if neighbor.load < 0.7:
                 task = self.task_queue.pop(0)
                 task.transfer_depth += 1
-                
-                # 🌪️ Пропускаем через TEES-вихрь!
-                # Время от нашего фрактала к соседнему
                 task = self.vortex.pass_through(
-                    task,
-                    time_from=self.time_scale,
-                    time_to=neighbor.time_scale
+                    task, time_from=self.time_scale, time_to=neighbor.time_scale
                 )
-                
                 self.metrics['tasks_transferred'] += 1
-                print(f"  🤝 Передача соседу {neighbor.id}: {task.id} (вихрь: {self.vortex.state})")
+                print(f"  🤝 Передача симбионту {neighbor.id}: {task.id}")
                 neighbor.receive_task(task)
-                break
+                return
+
+        # 2. Соседи соседей — даже если прямой сосед занят
+        for neighbor in self.neighbors:
+            for sub_neighbor in neighbor.neighbors:
+                if sub_neighbor is self:
+                    continue
+                if sub_neighbor.load < 0.5:
+                    task = self.task_queue.pop(0)
+                    task.transfer_depth += 1
+                    if task.transfer_depth > self.MAX_TRANSFER_DEPTH:
+                        self.task_queue.insert(0, task)
+                        return
+                    task = self.vortex.pass_through(
+                        task, time_from=self.time_scale, time_to=sub_neighbor.time_scale
+                    )
+                    self.metrics['tasks_transferred'] += 1
+                    print(f"  🌐 Передача через {neighbor.id} → {sub_neighbor.id}: {task.id}")
+                    sub_neighbor.receive_task(task)
+                    return
     
     def get_all_agents_count(self) -> int:
         total = self.agent_pool.total_created

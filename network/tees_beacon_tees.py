@@ -1169,23 +1169,33 @@ class Beacon:
                     except Exception:
                         pass
 
-                # 🌐 v2.5: излучаем частичный результат ТОЛЬКО для задачи в работе
+                # 🌐 v2.5: partial — из вихря (эмиссия), если есть; иначе — из results_cache
                 try:
-                    partial_entry = None
-                    for entry in self.astronomer.tasks_queue:
-                        if entry.get('status') in ('solving', 'pending'):
-                            partial_entry = entry
-                            break
-                    if partial_entry is not None:
-                        result = partial_entry.get('result', {})
-                        if result:
+                    if hasattr(self, 'fractal') and self.fractal is not None:
+                        v = self.fractal.vortex
+                        if v.state == 'emission' or v.field_energy > 0:
                             state['partial'] = {
-                                'task_id': partial_entry.get('task_id', ''),
-                                'found': result.get('found') if isinstance(result, dict) else None,
-                                'index': result.get('index') if isinstance(result, dict) else None,
-                                'distance': result.get('distance') if isinstance(result, dict) else None,
-                                'partitions': result.get('partitions') if isinstance(result, dict) else None,
+                                'task_id': 'fractal',
+                                'field_energy': round(v.field_energy, 2),
+                                'state': v.state,
+                                'size': round(v.size, 3),
                             }
+                    if 'partial' not in state:
+                        partial_entry = None
+                        for entry in self.astronomer.tasks_queue:
+                            if entry.get('status') in ('solving', 'pending'):
+                                partial_entry = entry
+                                break
+                        if partial_entry is not None:
+                            result = partial_entry.get('result', {})
+                            if result:
+                                state['partial'] = {
+                                    'task_id': partial_entry.get('task_id', ''),
+                                    'found': result.get('found') if isinstance(result, dict) else None,
+                                    'index': result.get('index') if isinstance(result, dict) else None,
+                                    'distance': result.get('distance') if isinstance(result, dict) else None,
+                                    'partitions': result.get('partitions') if isinstance(result, dict) else None,
+                                }
                 except Exception:
                     pass
 
@@ -1570,7 +1580,7 @@ class Beacon:
                 print(f"💬 Чат от {from_portal[:12]}...: {chat_msg[:50]}")
                 return {'type': 'chat_ack', 'status': 'received'}
         
-        # 🔗 v2.7: MemoryExchange — запрос на заимствование памяти
+        # 🔗 v2.7: MemoryExchange — запрос на заимствование памяти (через фрактал)
         elif t == 'memory_request':
             from_beacon = msg.get('from_beacon', '')
             to_beacon = msg.get('to_beacon', '')
@@ -1582,12 +1592,75 @@ class Beacon:
             if to_beacon and to_beacon != self.beacon_id:
                 return {'type': 'memory_deny', 'reason': 'not_for_me'}
             
-            # Генерируем contract_id
+            # 🌀 v2.10: через фрактал — если есть
+            if hasattr(self, 'fractal') and self.fractal is not None:
+                # Фрактал знает: симбионт ли это (из neighbors/symbiosis)
+                is_symbiont = False
+                if hasattr(self, 'symbiosis_connections'):
+                    for conn in self.symbiosis_connections:
+                        if from_beacon.startswith(conn.get('beacon', '')) or \
+                           conn.get('full_id', '') == from_beacon:
+                            is_symbiont = True
+                            break
+                
+                if not is_symbiont:
+                    return {'type': 'memory_deny', 'reason': 'not_symbiont'}
+                
+                # Фрактал: сколько свободно (offerable)
+                free_tsp = self.cluster.available_qubits(kind)
+                if free_tsp < n_qubits:
+                    return {
+                        'type': 'memory_deny',
+                        'reason': 'insufficient',
+                        'available': free_tsp,
+                        'kind': kind,
+                        'beacon_id': self.beacon_id,
+                    }
+                
+                # Фрактал: резервируем (как обычно)
+                contract_id = hashlib.sha256(
+                    f"{self.beacon_id}:{from_beacon}:{n_qubits}:{time.time()}".encode()
+                ).hexdigest()[:16]
+                reserved = self.cluster.reserve_qubits(n_qubits, kind, contract_id)
+                
+                if reserved:
+                    # Авто-освобождение через duration
+                    threading.Timer(
+                        duration,
+                        lambda cid=contract_id: self.cluster.release_reservation(cid)
+                    ).start()
+                    
+                    # Экономика
+                    if self.economy:
+                        try:
+                            lend_amount = len(reserved) * 0.01
+                            self.economy.transfer(from_beacon, self.beacon_id, lend_amount)
+                            self.economy.accrue(self.beacon_id, 'establish_connection')
+                        except Exception:
+                            pass
+                    
+                    print(f"  🌀 memory_grant (fractal): {len(reserved)} {kind} для {from_beacon[:8]}... (contract={contract_id[:8]}...)")
+                    
+                    return {
+                        'type': 'memory_grant',
+                        'contract_id': contract_id,
+                        'granted': len(reserved),
+                        'kind': kind,
+                        'duration': duration,
+                        'beacon_id': self.beacon_id,
+                        'via_fractal': True,
+                    }
+                else:
+                    return {
+                        'type': 'memory_deny',
+                        'reason': 'reserve_failed',
+                        'beacon_id': self.beacon_id,
+                    }
+            
+            # Fallback — старый путь (без фрактала)
             contract_id = hashlib.sha256(
                 f"{self.beacon_id}:{from_beacon}:{n_qubits}:{time.time()}".encode()
             ).hexdigest()[:16]
-            
-            # Пытаемся зарезервировать
             reserved = self.cluster.reserve_qubits(n_qubits, kind, contract_id)
             
             if reserved:
@@ -2093,6 +2166,16 @@ class Beacon:
                             task = {'type': 'grover', 'n_items': n_items, 'target': target}
                             task_id = self.astronomer.receive_task(task, self.portal)
                             print(f"  📦 Grover задача ({n_items} элементов, цель {target}): {task_id[:8]}...")
+
+                        elif task_type == 'focus':
+                            import random
+                            random.seed(42)
+                            n_points = int(cmd[2]) if len(cmd) > 2 else 1000
+                            points = [(random.random() * 100, random.random() * 100) for _ in range(n_points)]
+                            task = {'type': 'focus', 'points': points, 'k': 3}
+                            task_id = self.astronomer.receive_task(task, self.portal)
+                            print(f"  📦 Focus задача ({n_points} точек, k=3): {task_id[:8]}...")
+
                         else:
                             print(f"  ❌ Неизвестный тип задачи: {task_type}")
                 
