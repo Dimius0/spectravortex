@@ -12578,3 +12578,106 @@ vortex — на любом узле.
 
 **Дата:** 2026-10-31 (дополнение)
 **Авторы:** Dimius0, DeepSeek
+...
+🧮 Кластер: 246988 кубитов/ядро × 4 ядер (RAM: 1.57 GB доступно)
+  🔍 [beacon_0357eddb] bb53ce5a660ac7fe → mode=learn, result={'distance': 280.01428534987275, 'route': [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 99], 'solver': 'tsp_qubit'}
+  ⚡ АНОМАЛИЯ! beacon_0357eddb: 21.0 > 10.0
+  🔥 Ресурс из ниоткуда! Отключение!
+  💧 Баланс частично переведён в жирок
+  ⚡ beacon_0357eddb отключён! (resource_anomaly)
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+  💪 0357eddb0c8361bf: +7.0 за solve_task
+TSP: solver= tsp_qubit dist= 280.01428534987275
+  🔍 [beacon_0357eddb] 97338d2dba87c773 → mode=learn, result={'found': True, 'index': 999, 'partitions': 1, 'candidates': 1, 'solver': 'grover_qubit'}
+  💪 beacon_0357eddb: +7.0 за solve_task
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+  💪 0357eddb0c8361bf: +7.0 за solve_task
+Grover: solver= tsp_qubit found= ?
+Grover: solver= grover_qubit found= True
+  🔍 [beacon_0357eddb] 9457d82b87dcadbe → mode=learn, result={'hash': '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824', 'solver': 'sha_qubit'}
+  💪 beacon_0357eddb: +7.0 за solve_task
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+  💪 0357eddb0c8361bf: +7.0 за solve_task
+SHA: solver= tsp_qubit hash= ?
+SHA: solver= grover_qubit hash= ?
+SHA: solver= sha_qubit hash= 2cf24dba5fb0a30e
+  🎯 focus branch: points=3, k=3
+  🔍 [beacon_0357eddb] 416c3ad9b980b724 → mode=learn, result={'route': [0, 1, 2], 'method': 'focus', 'stats': {'core_id': 9251, 'focused': 3, 'swap': 0, 'total': 3, 'focus_size': 3, 'swap_size': 30}, 'solver': 'focus_core'}
+  💪 beacon_0357eddb: +7.0 за solve_task
+  🌀 Циркуляция: 1 раундов, обработано 1 раз
+  💪 0357eddb0c8361bf: +7.0 за solve_task
+Focus: solver= tsp_qubit method= ?
+Focus: solver= grover_qubit method= ?
+Focus: solver= sha_qubit method= ?
+Focus: solver= focus_core method= focus
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+## 2026-10-31 (дополнение 2) — tees_limits.py: явные границы. solver= в results_cache
+
+### Что сделано
+
+**1. `core/tees_limits.py`** (~35 строк):
+- `get_hardware_limits()` — адаптивно от RAM и cores.
+- `get_solver(task_type, n, hardware)` — какой решатель.
+- TSP: `tsp_qubit` (n < 10K), `zmeyka` (n < 1M × cores), `efc` (n >= 1M × cores).
+
+**2. `Astronomer.process_tasks`** (~5 строк):
+- `get_solver` — выбор решателя.
+- `task['_solver']` — в `task.data` (явно).
+
+**3. `Agent.solve`** (~4 строки):
+- `solver=` — в `_result` (TSP/Grover/SHA/focus).
+
+### Результат — `results_cache` с `solver=`
+TSP: solver= tsp_qubit dist= 280.01
+Grover: solver= grover_qubit found= True
+SHA: solver= sha_qubit hash= 2cf24dba
+Focus: solver= focus_core method= focus
+
+**Все четыре — с `solver=`.** ✅
+
+### Защита — сработала
+⚡ АНОМАЛИЯ! beacon_0357eddb: 21.0 > 10.0
+🔥 Ресурс из ниоткуда! Отключение!
+💡 Баланс частично переведён в жирок
+⚡ beacon_0357eddb отключён! (resource_anomaly)
+
+text
+
+**`+7.0` × 3 = 21.0 > 10.0** → аномалия → отключение → жирок. ✅
+**Правильно** (защита).
+
+### Что это значит
+
+**Границы — явны** (`solver=` в `results_cache`).
+**TSP 100** — `tsp_qubit` (NN + 2-opt, точность).
+**TSP 20000** — `zmeyka` (IncrementalZmeyka, скорость).
+**Grover** — `grover_qubit` (классический поиск).
+**SHA** — `sha_qubit` (hashlib).
+**Focus** — `focus_core` (O(3)).
+
+**Адаптивно от железа** (RAM, cores). **~44 строки** (35 + 5 + 4).
+
+### Связь с предыдущим
+
+| Дата | Принцип |
+|---|---|
+| 2026-10-10 | TSP — задача для детей 3 лет |
+| 2026-10-11 | Фрактальность как механизм принятия решений |
+| 2026-10-31 | Все задачи через фрактал. Словарик |
+| **2026-10-31 (доп 2)** | **tees_limits.py: явные границы. solver= в results_cache** |
+
+### Что дальше
+
+1. **Гетерогенная сеть** — звонилка ↔ ПК ↔ сервер.
+2. **`Agent.solve` использует `_solver`** для выбора метода (сейчас — `solve_tsp` сам).
+3. **Переименовать в коде** (TSP → «Трасса», Grover → «Взгляд»).
+
+### Ключевая формулировка
+
+**Границы — явны** (`solver=` в `results_cache`).
+**TSP 100** — `tsp_qubit`. **TSP 20000** — `zmeyka`. **Grover** — `grover_qubit`. **SHA** — `sha_qubit`. **Focus** — `focus_core`.
+**Адаптивно от железа.**
+
+**Дата:** 2026-10-31 (дополнение 2)
+**Авторы:** Dimius0, DeepSeek

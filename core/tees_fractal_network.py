@@ -126,6 +126,7 @@ class Agent:
                     'route': self._focus_core.order(),
                     'method': 'focus',
                     'stats': self._focus_core.stats(),
+                    'solver': task_data.get('_solver', 'unknown'),
                 }
                 task.data = task_data
             
@@ -137,6 +138,7 @@ class Agent:
                         task_data['_result'] = {
                             'distance': result.get('distance', 0.0),
                             'route': result.get('route', []),
+                            'solver': task_data.get('_solver', 'unknown'),
                         }
                     else:
                         task_data['_result'] = {'error': 'no_cities'}
@@ -146,17 +148,26 @@ class Agent:
                     target = task_data.get('target', n_items - 1)
                     data = list(range(n_items))
                     result = self.cluster.grover_search_parallel(data, target)
-                    task_data['_result'] = result
                     del data
+                    task_data['_result'] = {
+                        **result,
+                        'solver': task_data.get('_solver', 'unknown'),
+                    }
                 
                 elif task_type == 'sha256':
                     import hashlib
                     src = task_data.get('data', 'TEES task')
-                    task_data['_result'] = {'hash': hashlib.sha256(src.encode()).hexdigest()}
+                    task_data['_result'] = {
+                        'hash': hashlib.sha256(src.encode()).hexdigest(),
+                        'solver': task_data.get('_solver', 'unknown'),
+                    }
                 
                 else:
                     time.sleep(0.01 * task.priority)
-                    task_data['_result'] = {'status': 'stub'}
+                    task_data['_result'] = {
+                        'status': 'stub',
+                        'solver': task_data.get('_solver', 'unknown'),
+                    }
                 
                 task.data = task_data
             

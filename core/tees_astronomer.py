@@ -104,6 +104,13 @@ class AstroModule:
             # 🌀 Фрактал — для всех задач (TSP/Grover/SHA/focus)
             if hasattr(self.beacon, 'fractal') and self.beacon.fractal is not None:
                 from core.tees_fractal_network import Task as FractalTask
+                from core.tees_limits import get_solver
+
+                # 🎯 Границы: какой решатель (адаптивно от железа)
+                n = len(task.get('cities', [])) or task.get('n_items', 0) or 1
+                solver = get_solver(task.get('type', 'generic'), n)
+                task['_solver'] = solver
+
                 fractal_task = FractalTask(
                     id=task_entry['task_id'],
                     type=task.get('type', 'generic'),
