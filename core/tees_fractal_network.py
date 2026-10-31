@@ -134,11 +134,17 @@ class Agent:
                 if task_type == 'tsp':
                     cities = task_data.get('cities', [])
                     if cities:
-                        result = self.cluster.solve_tsp(cities)
+                        solver = task_data.get('_solver', 'tsp_qubit')
+                        if solver == 'zmeyka':
+                            result = self.cluster.solve_tsp_gradient(cities)
+                        elif solver == 'efc':
+                            result = self.cluster.solve_tsp_parallel(cities, n_partitions=10)
+                        else:
+                            result = self.cluster.solve_tsp(cities)
                         task_data['_result'] = {
                             'distance': result.get('distance', 0.0),
                             'route': result.get('route', []),
-                            'solver': task_data.get('_solver', 'unknown'),
+                            'solver': solver,
                         }
                     else:
                         task_data['_result'] = {'error': 'no_cities'}
