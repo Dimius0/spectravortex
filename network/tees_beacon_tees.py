@@ -1864,14 +1864,47 @@ class Beacon:
                 
                 if action in ['помощь', 'help']:
                     print("""
-╔═════════════════════════════════════════════════════════════╗
-║                 🌀 КОМАНДЫ МАЯКА                            ║
-╠═════════════════════════════════════════════════════════════╣
-║  портал, ресурс, поделиться, симбиоз, карта, блок, соседи  ║
-║  странник, компас, здоровье, факел, память, фрактал         ║
-║  кластер, звездочёт, датчик, экономика, охота, эхо          ║
-║  обучение, гровер, задача, отмена, свиток, поле, выйти      ║
-╚═════════════════════════════════════════════════════════════╝
+╔═══════════════════════════════════════════════════════════════════╗
+║                    🌀 КОМАНДЫ МАЯКА                               ║
+╠═══════════════════════════════════════════════════════════════════╣
+║  📡 СЕТЬ                                                          ║
+║  портал       — Показать свой портал (адрес в сети)               ║
+║  соседи       — Список соседей (IP:port)                         ║
+║  симбиоз      — Сканировать соседей, найти симбиоз                ║
+║  компас       — Найти путь до портала                             ║
+║  странник     — Спросить совет у Странника                        ║
+║  здоровье     — Статус самовосстановления (healer)                ║
+║                                                                   ║
+║  💎 РЕСУРСЫ                                                       ║
+║  ресурс       — Проверить баланс маяка                            ║
+║  поделиться   — Отправить ресурс соседу                           ║
+║  экономика    — TEES-экономика (баланс = 0, жирок, кости)         ║
+║  карта        — Карта приключений (глыбы)                         ║
+║  блок         — Последний блок (транзакции)                       ║
+║                                                                   ║
+║  🧠 ПАМЯТЬ                                                        ║
+║  память       — Оптимизация памяти (RAM, экономия)                ║
+║  фрактал      — Фрактальная память (сжатие, глубина)              ║
+║  адаптив      — Адаптивный фрактал (нервная система узла)         ║
+║                                                                   ║
+║  ⚛️ ВЫЧИСЛЕНИЯ                                                    ║
+║  кластер      — TEES-кластер (кубы, busy, задач)                  ║
+║  звездочёт    — Модуль управления (очередь, режим)                ║
+║  датчик       — Балансировка и когерентность ядра                 ║
+║  обучение     — Адаптивный автомат агентов                        ║
+║  гровер N     — Классический поиск (вычитание)                    ║
+║  задача <тип> — Отправить задачу (sha256/tsp/grover/focus)        ║
+║  отмена <id>  — Отменить задачу                                   ║
+║                                                                   ║
+║  🌍 ВНЕШНИЙ МИР                                                   ║
+║  факел        — Квантовый факел (уровень синхронизации)           ║
+║  эхо          — Внешние сигналы и паттерны                        ║
+║  охота        — Поиск аномалий в сети                             ║
+║  свиток       — Показать свиток (seed фразы)                      ║
+║                                                                   ║
+║  🚪 ВЫХОД                                                         ║
+║  выйти        — Погасить маяк и выйти                             ║
+╚═══════════════════════════════════════════════════════════════════╝
                     """)
                 
                 elif action in ['портал', 'portal']:
@@ -2029,6 +2062,21 @@ class Beacon:
      Кластер: {sky['cluster_stats']['total_qubits']} агентов
                     """)
                 
+                elif action in ['кластер', 'cluster']:
+                    stats = self.cluster.get_stats()
+                    print(f"""
+  ⚛️ TEES-кластер:
+     Ядер: {stats['cores']}
+     Кубитов: {stats['total_qubits']} ({stats['qubits_per_core']}/ядро)
+     Активных: {stats['active_qubits']}
+     TSP-кубитов: {stats['tsp_qubits']}
+     Grover-кубитов: {stats['grover_qubits']}
+     Задач всего: {stats['tasks_total']}
+     Успешных: {stats['tasks_successful']}
+     busy: {stats['busy_qubits']}
+     RAM: {stats['optimal_batch_size']} батч
+                    """)
+
                 elif action in ['датчик', 'sensor']:
                     balance = self.cluster.measure_balance()
                     coh = self.cluster.measure_internal_coherence()
@@ -2080,11 +2128,11 @@ class Beacon:
                 elif action in ['охота', 'hunt']:
                     anomalies = []
                     for q in self.cluster.qubits[:1000]:
-                        if q.tasks_completed == 0 and q.active:
-                            anomalies.append(f"Агент {q.id}: нет задач")
                         if q.coherence < 0.9:
                             anomalies.append(f"Агент {q.id}: низкая когерентность {q.coherence:.4f}")
-                    stuck_tasks = [t for t in self.astronomer.tasks_queue if t['status'] != 'pending']
+                        if not q.active:
+                            anomalies.append(f"Агент {q.id}: неактивен")
+                    stuck_tasks = [t for t in self.astronomer.tasks_queue if t['status'] not in ('pending', 'solving')]
                     if stuck_tasks:
                         anomalies.append(f"Зависших задач: {len(stuck_tasks)}")
                     balance = self.cluster.measure_balance()
@@ -2217,6 +2265,25 @@ class Beacon:
      Архетипы: {stats['level_4']}
      Общая память: {stats['total_memory']} единиц
                     """)
+
+                elif action in ['адаптив', 'adaptive']:
+                    if hasattr(self, 'fractal') and self.fractal is not None:
+                        stats = self.fractal.get_stats()
+                        print(f"""
+  🌀 Адаптивный фрактал (нервная система):
+     ID: {stats['id']}
+     Глубина: {stats['depth']}
+     Агентов: {stats['agents']}
+     Всего агентов: {stats['total_agents']}
+     Load: {stats['load']:.2f}
+     Очередь: {stats['queue']}
+     Суб-фракталов: {stats['sub_fractals']}
+     Соседей: {stats['neighbors']}
+     Metrics: {stats['metrics']}
+     Modes: {stats.get('modes', {})}
+                        """)
+                    else:
+                        print("  🌀 Адаптивный фрактал не создан")    
                 
                 elif action in ['поделиться', 'share']:
                     if len(cmd) < 3:

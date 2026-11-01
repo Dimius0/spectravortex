@@ -678,14 +678,15 @@ class TEESEconomy:
     
     def disconnect_node(self, node_id, reason):
         if node_id in self.active_nodes:
+            balance = self.active_nodes[node_id]
             self.disconnected_nodes[node_id] = {
-                'balance': self.active_nodes[node_id],
+                'balance': balance,
                 'time': time.time(),
                 'reason': reason
             }
-            # НЕ отнимаем из total_energy! Просто убираем!
+            self.fat_reserves += balance  # ← баланс → жирок (без утечки)
             del self.active_nodes[node_id]
-            print(f"  💧 Баланс частично переведён в жирок")
+            print(f"  💧 Баланс {balance:.2f} → жирок")
             print(f"  ⚡ {node_id} отключён! ({reason})")
     
     def get_balance(self, node) -> float:
