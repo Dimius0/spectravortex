@@ -1170,6 +1170,9 @@ class FairMarket:
 class ForestServer(http.server.SimpleHTTPRequestHandler):
     """Сервер для Леса Знаний (с улучшениями)"""
 
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, directory='forest', **kwargs)
+
     def log_message(self, format, *args):
         """Отключаем стандартное логирование"""
         pass
@@ -1900,6 +1903,14 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                             'method': 'fractal',
                             'solver': result.get('solver', solver),
                         })
+                        # 🎯 сохранить в results_cache
+                        if hasattr(self.beacon, 'astronomer') and hasattr(self.beacon.astronomer, 'results_cache'):
+                            try:
+                                self.beacon.astronomer.results_cache[fractal_task.id] = result
+                                while len(self.beacon.astronomer.results_cache) > self.beacon.astronomer.MAX_RESULTS_CACHE:
+                                    self.beacon.astronomer.results_cache.popitem(last=False)
+                            except Exception:
+                                pass
                         return
                 
                 # Fallback — напрямую через кластер
@@ -1979,6 +1990,13 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                             'method': 'fractal',
                             'solver': result.get('solver', solver),
                         })
+                        if hasattr(self.beacon, 'astronomer') and hasattr(self.beacon.astronomer, 'results_cache'):
+                                try:
+                                    self.beacon.astronomer.results_cache[fractal_task.id] = result
+                                    while len(self.beacon.astronomer.results_cache) > self.beacon.astronomer.MAX_RESULTS_CACHE:
+                                        self.beacon.astronomer.results_cache.popitem(last=False)
+                                except Exception:
+                                    pass
                         return
                 
                 # Fallback — напрямую через кластер
@@ -2051,6 +2069,13 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                             'solver': result.get('solver', solver),
                             'partitions': result.get('partitions', 1),
                         })
+                        if hasattr(self.beacon, 'astronomer') and hasattr(self.beacon.astronomer, 'results_cache'):
+                                try:
+                                    self.beacon.astronomer.results_cache[fractal_task.id] = result
+                                    while len(self.beacon.astronomer.results_cache) > self.beacon.astronomer.MAX_RESULTS_CACHE:
+                                        self.beacon.astronomer.results_cache.popitem(last=False)
+                                except Exception:
+                                    pass    
                         return
                 
                 # Fallback — напрямую через кластер
@@ -2590,41 +2615,54 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                     'network_balance': network_balance,
                     'tasks': tasks
                 }
+
+                # 🎯 solver= из results_cache
+                last_solver = None
+                if hasattr(self.beacon, 'astronomer') and hasattr(self.beacon.astronomer, 'results_cache'):
+                    for tid, res in self.beacon.astronomer.results_cache.items():
+                        if isinstance(res, dict) and 'solver' in res:
+                            last_solver = res['solver']
+                            break
+                stats['last_solver'] = last_solver
+
                 self._send_json({'status': 'ok', 'beacon': stats})
             else:
                 self._send_json({'status': 'error', 'message': 'Маяк не запущен'}, 500)
             return  # ← ВАЖНО!
 
         elif self.path == '/nodes/list':
-            # Реальные узлы из маяка!
             nodes = []
             if self.beacon:
-                # Сам маяк
+                # 🎯 solver= из results_cache
+                last_solver = None
+                if hasattr(self.beacon, 'astronomer') and hasattr(self.beacon.astronomer, 'results_cache'):
+                    for tid, res in self.beacon.astronomer.results_cache.items():
+                        if isinstance(res, dict) and 'solver' in res:
+                            last_solver = res['solver']
+                            break
+                
                 nodes.append({
-                    'address': f"1TEES{self.beacon.beacon_id[:16]}",  # Крипто-адрес!
+                    'address': f"1TEES{self.beacon.beacon_id[:16]}",
                     'coherence': self.beacon.glow,
                     'connections': len(self.beacon.neighbors),
                     'tasks': self.beacon.blocks_mined,
                     'emoji': '🌳' if self.beacon.glow >= 0.999 else '🌿',
                     'power': 'large' if len(self.beacon.neighbors) >= 4 else 'medium',
-                    'is_self': True
+                    'is_self': True,
+                    'solver': last_solver,
                 })
-                
-                # Соседи — показываем портал (как адрес в крипте!)
                 for i, neighbor in enumerate(self.beacon.neighbors):
-                    # Генерируем "адрес" из портала (анонимно!)
                     neighbor_address = f"1TEES{hashlib.sha256(neighbor.encode()).hexdigest()[:16]}"
-                    
                     nodes.append({
                         'address': neighbor_address[:20] + '...',
-                        'coherence': 1.0,  # ← Все в нирване!
+                        'coherence': 1.0,
                         'connections': 1,
                         'tasks': 0,
                         'emoji': '🌳',
                         'power': 'medium',
-                        'is_self': False
+                        'is_self': False,
+                        'solver': None,
                     })
-            
             self._send_json({'status': 'ok', 'nodes': nodes})
             return    
         
