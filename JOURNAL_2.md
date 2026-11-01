@@ -13168,3 +13168,61 @@ solver : tsp_qubit
 
 **Дата:** 2026-11-01 (дополнение 4)
 **Авторы:** Dimius0, DeepSeek
+
+2026-11-01 (дополнение 5) — solver= в веб-морде. Все /task/* через фрактал
+
+### Что сделано
+
+**`forest/forest_server.py`:**
+- `/beacon/stats` — `last_solver` из `results_cache`.
+- `/nodes/list` — `solver` для каждого узла.
+- `/task/*` — запись в `results_cache` (для `last_solver`).
+- `ForestServer.__init__` — `directory='forest'` (отдаёт новый `forest.html`).
+
+**`forest/forest.html`:**
+- `runTSP()` — `🎯 Решатель: ${data.solver}`.
+
+### Результат — вживую
+
+**TSP 999:**
+✅ Маршрут найден!
+📏 Дистанция: 2907.77
+🏙️ Точек: 999
+⚡ Метод: fractal
+🎯 Решатель: tsp_qubit
+
+**`/beacon/stats`:** `last_solver: tsp_qubit` ✅
+**`/nodes/list`:** `solver: tsp_qubit` ✅
+
+### Что это значит
+
+**Все `/task/*`** — через фрактал с `_solver`.
+**`solver=`** — в `/beacon/stats`, `/nodes/list` и веб-морде (`🎯 Решатель:`).
+**`directory='forest'`** — сервер отдаёт новый `forest.html` (не корневой старый).
+
+**Шаги 1–4** — готовы. ✅
+
+### Связь с предыдущим
+
+| Дата | Принцип |
+|---|---|
+| 2026-11-01 | /task/tsp через фрактал |
+| 2026-11-01 | Все /task/* через фрактал с _solver |
+| **2026-11-01 (доп 5)** | **solver= в веб-морде. Все /task/* через фрактал** |
+
+### Что дальше
+
+1. Тест — три узла (forest server + 2 beacon).
+2. Тест — два ПК в одной сети (UDP-поле, симбиоз).
+3. Мелкие недоделки (`кластер`, `охота`, `фрактал` в консоли, ~12 строк).
+4. `disconnect_node` — `verify_balance` расхождение (~3 строки).
+
+### Ключевая формулировка
+
+**Все `/task/*`** — через фрактал с `_solver`. `method=fractal`, `solver=tsp_qubit/grover_qubit/sha_qubit`.
+**`solver=`** — в `/beacon/stats`, `/nodes/list`, `forest.html` (`🎯 Решатель:`).
+**`directory='forest'`** — новый `forest.html`.
+**Шаги 1–4** — готовы.
+
+**Дата:** 2026-11-01 (дополнение 5)
+**Авторы:** Dimius0, DeepSeek
