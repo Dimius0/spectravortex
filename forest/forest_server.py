@@ -1955,6 +1955,33 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                 post_data = self._parse_post_data()
                 text = post_data.get('text', 'TEES Forest')
                 
+                # 🌀 Фрактал — если есть
+                if hasattr(self, 'beacon') and self.beacon and hasattr(self.beacon, 'fractal'):
+                    from core.tees_fractal_network import Task as FractalTask
+                    from core.tees_limits import get_solver
+                    
+                    solver = get_solver('sha256', 1)
+                    fractal_task = FractalTask(
+                        id=f"sha_{int(time.time()*1000)}",
+                        type='sha256',
+                        priority=10,
+                        data={'data': text, '_solver': solver},
+                    )
+                    self.beacon.fractal.receive_task(fractal_task)
+                    self.beacon.fractal._process_all_queues()
+                    
+                    result = fractal_task.data.get('_result') if isinstance(fractal_task.data, dict) else None
+                    if result is not None:
+                        self._send_json({
+                            'status': 'ok',
+                            'hash': result.get('hash'),
+                            'text': text,
+                            'method': 'fractal',
+                            'solver': result.get('solver', solver),
+                        })
+                        return
+                
+                # Fallback — напрямую через кластер
                 if hasattr(self, 'beacon') and self.beacon and hasattr(self.beacon, 'cluster'):
                     result = self.beacon.cluster.compute({
                         'type': 'sha256',
@@ -1994,23 +2021,53 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                     target = post_data.get('target', len(data) - 1)
                 
                 start_time = time.time()
+                data_size = len(data)
                 
+                # 🌀 Фрактал — если есть
+                if hasattr(self, 'beacon') and self.beacon and hasattr(self.beacon, 'fractal'):
+                    from core.tees_fractal_network import Task as FractalTask
+                    from core.tees_limits import get_solver
+                    
+                    solver = get_solver('grover', data_size)
+                    fractal_task = FractalTask(
+                        id=f"grover_{int(time.time()*1000)}",
+                        type='grover',
+                        priority=10,
+                        data={'n_items': data_size, 'target': target, '_solver': solver},
+                    )
+                    self.beacon.fractal.receive_task(fractal_task)
+                    self.beacon.fractal._process_all_queues()
+                    
+                    result = fractal_task.data.get('_result') if isinstance(fractal_task.data, dict) else None
+                    if result is not None:
+                        elapsed = time.time() - start_time
+                        self._send_json({
+                            'status': 'ok',
+                            'found': result.get('found', False),
+                            'index': result.get('index'),
+                            'elapsed': round(elapsed, 6),
+                            'data_size': data_size,
+                            'method': 'fractal',
+                            'solver': result.get('solver', solver),
+                            'partitions': result.get('partitions', 1),
+                        })
+                        return
+                
+                # Fallback — напрямую через кластер
                 if self.beacon and hasattr(self.beacon, 'cluster'):
                     cluster = self.beacon.cluster
-                    
-                    if len(data) > 10000:
+                    if data_size > 10000:
                         result = cluster.grover_search_parallel(data, target)
                     else:
                         result = cluster.grover_search(data, target)
                     
                     elapsed = time.time() - start_time
-                    
                     self._send_json({
                         'status': 'ok',
                         'found': result.get('found', False),
                         'index': result.get('index'),
                         'elapsed': round(elapsed, 6),
-                        'data_size': len(data),
+                        'data_size': data_size,
                         'method': 'tees_cluster',
                         'partitions': result.get('partitions', 1)
                     })
@@ -2022,13 +2079,12 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                             break
                     
                     elapsed = time.time() - start_time
-                    
                     self._send_json({
                         'status': 'ok',
                         'found': found_index is not None,
                         'index': found_index,
                         'elapsed': round(elapsed, 6),
-                        'data_size': len(data),
+                        'data_size': data_size,
                         'method': 'simple'
                     })
                 
