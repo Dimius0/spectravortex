@@ -13122,3 +13122,49 @@ solver : tsp_qubit
 
 **Дата:** 2026-11-01 (дополнение 3)
 **Авторы:** Dimius0, DeepSeek
+
+## 2026-11-01 (дополнение 4) — Все /task/* через фрактал с _solver
+
+### Что сделано
+
+`forest/forest_server.py` — `/task/grover` и `/task/sha256` через фрактал с `_solver`:
+- `from core.tees_fractal_network import Task as FractalTask`
+- `from core.tees_limits import get_solver`
+- `solver = get_solver('grover'/'sha256', n)`
+- `fractal_task = FractalTask(...)`
+- `beacon.fractal.receive_task(fractal_task)`
+- `beacon.fractal._process_all_queues()`
+- `result = fractal_task.data.get('_result')`
+- `solver=` — в ответе.
+
+### Результат — вживую
+
+| Endpoint | `method` | `solver` | Статус |
+|---|---|---|---|
+| `/task/tsp` | `fractal` | `tsp_qubit` | ✅ |
+| `/task/grover` | `fractal` | `grover_qubit` | ✅ |
+| `/task/sha256` | `fractal` | `sha_qubit` | ✅ |
+
+**Все три** — **через фрактал**. ✅
+
+### Связь с предыдущим
+
+| Дата | Принцип |
+|---|---|
+| 2026-11-01 | /task/tsp через фрактал: работает вживую |
+| **2026-11-01 (доп 4)** | **Все /task/* через фрактал с _solver** |
+
+### Что дальше
+
+1. Шаг 3 — `/beacon/stats`, `/nodes/list` — `solver=`.
+2. Шаг 4 — `forest.html` — `runTSP()` — `solver=`.
+3. Тест на трёх узлах.
+4. Тест — два ПК в одной сети.
+
+### Ключевая формулировка
+
+**Все `/task/*`** — через фрактал с `_solver`. `method=fractal`, `solver=tsp_qubit/grover_qubit/sha_qubit`. Работает вживую.
+**Шаг 2** — готов.
+
+**Дата:** 2026-11-01 (дополнение 4)
+**Авторы:** Dimius0, DeepSeek
