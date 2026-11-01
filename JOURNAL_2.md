@@ -13055,3 +13055,70 @@ text
 
 **Дата:** 2026-11-01 (дополнение 2)
 **Авторы:** Dimius0, DeepSeek
+
+2026-11-01 (дополнение 3) — /task/tsp через фрактал: работает вживую
+
+### Что сделано
+
+**`forest/forest_server.py`** — `/task/tsp` через фрактал с `_solver`:
+- `from core.tees_fractal_network import Task as FractalTask`
+- `from core.tees_limits import get_solver`
+- `solver = get_solver('tsp', n_cities)`
+- `fractal_task = FractalTask(...)`
+- `beacon.fractal.receive_task(fractal_task)`
+- `beacon.fractal._process_all_queues()`
+- `result = fractal_task.data.get('_result')`
+- `solver=` — в ответе.
+
+### Результат — вживую
+$ python -m forest.forest_server 8080
+🏮 Маяк загружен
+🌰 SeedDistributor загружен
+🧬 ДНК-память загружена
+🧬 Фрактальный поиск загружен
+🌲 Лес Знаний — сервер запущен на порту 8080
+
+$ Invoke-RestMethod -Uri "http://localhost:8080/task/tsp" -Method Post -ContentType "application/json" -Body '{"count": 100}'
+
+status : ok
+distance : 1062.7877981744866
+cities_count : 100
+method : fractal
+solver : tsp_qubit
+
+**`method=fractal`**, **`solver=tsp_qubit`** — работает. ✅
+
+### Что это значит
+
+**`/task/tsp`** — через фрактал (`🌀 Циркуляция`, `mode=learn`).
+**`_solver`** — из `tees_limits.py` (`tsp_qubit` для 100 < 10K).
+**`solver=`** — в `results_cache` (виден в ответе).
+
+**Шаг 1** — готов. ✅
+
+### Связь с предыдущим
+
+| Дата | Принцип |
+|---|---|
+| 2026-10-31 | tees_limits.py: явные границы |
+| 2026-11-01 | Agent.solve использует _solver |
+| 2026-11-01 | Forest Server: что есть. План гетерогенной сети |
+| 2026-11-01 | Forest HTML: веб-морда. Планы модификации |
+| **2026-11-01 (доп 3)** | **/task/tsp через фрактал: работает вживую** |
+
+### Что дальше
+
+1. **Шаг 2** — `/task/grover`, `/task/sha256` — через фрактал.
+2. **Шаг 3** — `/beacon/stats`, `/nodes/list` — `solver=`.
+3. **Шаг 4** — `forest.html` — `runTSP()` — отобразить `solver=`.
+4. **Тест на трёх узлах.**
+5. **Тест — два ПК в одной сети.**
+
+### Ключевая формулировка
+
+**`/task/tsp`** — через фрактал. `method=fractal`, `solver=tsp_qubit`. Работает вживую.
+**`tees_limits.py`** — границы. **`Agent.solve`** — использует `_solver`. **`solver=`** — в ответе.
+**Шаг 1** — готов.
+
+**Дата:** 2026-11-01 (дополнение 3)
+**Авторы:** Dimius0, DeepSeek

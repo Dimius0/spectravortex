@@ -1873,15 +1873,40 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                     n = post_data.get('count', 100)
                     cities_data = [[random.random() * 100, random.random() * 100] for _ in range(n)]
                 
+                n_cities = len(cities_data)
+                
+                # 🌀 Фрактал — если есть
+                if hasattr(self, 'beacon') and self.beacon and hasattr(self.beacon, 'fractal'):
+                    from core.tees_fractal_network import Task as FractalTask
+                    from core.tees_limits import get_solver
+                    
+                    solver = get_solver('tsp', n_cities)
+                    fractal_task = FractalTask(
+                        id=f"tsp_{int(time.time()*1000)}",
+                        type='tsp',
+                        priority=10,
+                        data={'cities': cities_data, '_solver': solver},
+                    )
+                    self.beacon.fractal.receive_task(fractal_task)
+                    self.beacon.fractal._process_all_queues()
+                    
+                    result = fractal_task.data.get('_result') if isinstance(fractal_task.data, dict) else None
+                    if result is not None:
+                        self._send_json({
+                            'status': 'ok',
+                            'distance': result.get('distance', 0),
+                            'route': result.get('route', [])[:20],
+                            'cities_count': n_cities,
+                            'method': 'fractal',
+                            'solver': result.get('solver', solver),
+                        })
+                        return
+                
+                # Fallback — напрямую через кластер
                 if hasattr(self, 'beacon') and self.beacon and hasattr(self.beacon, 'cluster'):
                     cluster = self.beacon.cluster
-                    n_cities = len(cities_data)
-                    
                     if n_cities > 1000:
-                        result = cluster.solve_tsp_massive_parallel(
-                            cities_data, 
-                            agents_percent=50
-                        )
+                        result = cluster.solve_tsp_massive_parallel(cities_data, agents_percent=50)
                     elif n_cities > 100:
                         result = cluster.solve_tsp_parallel(cities_data, n_partitions=10)
                     else:
@@ -2979,7 +3004,7 @@ if __name__ == '__main__':
                     beacon.cluster = None
                     del old_cluster
                 
-                from core.tees_cluster import TeesCluster
+                from core.tees_cluster_v2 import TeesCluster
                 beacon.cluster = TeesCluster(beacon=beacon, qubits_per_core=qubits_per_core)
                 
                 if hasattr(beacon, 'astronomer') and beacon.astronomer:
