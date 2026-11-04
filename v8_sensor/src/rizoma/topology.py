@@ -324,7 +324,9 @@ class Topology:
             
             # Если монодромия тривиальна — петля может распуститься
             if abs(monodromy - 1) < 0.1:
-                if np.random.random() < 0.01:  # медленное распутывание
+                # Детерминированная турбулентность: sin(loop.length + dt) (не random)
+                # «Медленное распутывание» — детерминированно, не вероятностно
+                if math.sin(loop.length + dt) > 0.99:
                     to_remove.append(loop_id)
         
         for loop_id in to_remove:

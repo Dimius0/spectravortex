@@ -175,8 +175,9 @@ class SpectralMode:
         
         # Инициализация эмерджентного времени
         if self.phase == 0.0:
-            # Случайная начальная фаза (чтобы не было полной синхронизации с рождения)
-            self.phase = random.random() * 2 * math.pi
+            # Детерминированная турбулентность: phase = f(tau) (не random)
+            # sin(tau) + cos(tau*0.7) — детерминированная «турбулентная» фаза
+            self.phase = (math.sin(self.tau) + math.cos(self.tau * 0.7)) % (2 * math.pi)
         
         if self.frequency == 1.0:
             # Частота зависит от τ (чем выше τ, тем быстрее фаза)
