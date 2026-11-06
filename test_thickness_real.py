@@ -1,64 +1,26 @@
 # test_thickness_real.py
 """
-Тест тонкости поля на реальном тексте.
+Тест поиска на реальном тексте.
 
-Читает файл, строит поле, анализирует тонкость.
-Можно сравнить разные тексты (разные файлы).
+Читает файл, строит поле, ищет через search.
+Метрики: время сборки, время поиска.
+Резонанс не используется.
 
 Использование:
-    python test_thickness_real.py путь/к/файлу.txt
-    python test_thickness_real.py файл1.txt файл2.txt файл3.txt
+    python test_thickness_real.py путь/к/файлу.txt [--question слово]
+    python test_thickness_real.py файл1.txt файл2.txt [--question слово]
 """
 
 import sys
+import time
 from pathlib import Path
-from typing import List, Dict
+from typing import Dict
 
 from voice.builder import build_field
-from voice.graph import Graph
-from voice.mode import Mode
+from voice.search import search
 
 
-def analyze_thickness(graph: Graph, question: List[Mode], name: str) -> Dict:
-    """
-    Анализирует тонкость поля для заданного вопроса.
-    """
-    scores = {}
-    for h, m in graph.modes.items():
-        scores[h] = graph.resonance(question, m)
-
-    max_score = max(scores.values()) if scores else 0
-    tie_count = sum(1 for s in scores.values() if s == max_score)
-    zero_count = sum(1 for s in scores.values() if s == 0)
-    one_count = sum(1 for s in scores.values() if s == 1)
-    two_plus_count = sum(1 for s in scores.values() if s >= 2)
-
-    total = len(graph)
-
-    print(f"\n📊 {name}")
-    print(f"   Всего мод: {total}")
-    print(f"   Максимальный резонанс: {max_score}")
-    print(f"   Tie (кандидатов с макс. резонансом): {tie_count}")
-    print(f"   Резонанс 0: {zero_count} ({zero_count/total*100:.1f}%)")
-    print(f"   Резонанс 1: {one_count} ({one_count/total*100:.1f}%)")
-    print(f"   Резонанс 2+: {two_plus_count} ({two_plus_count/total*100:.1f}%)")
-    print(f"   Tie/total: {tie_count/total*100:.1f}%")
-
-    return {
-        "name": name,
-        "total": total,
-        "max_score": max_score,
-        "tie": tie_count,
-        "zero": zero_count,
-        "one": one_count,
-        "two_plus": two_plus_count,
-    }
-
-
-def process_file(filepath: str, question_content: str = "кот") -> Dict:
-    """
-    Читает файл, строит поле, анализирует тонкость.
-    """
+def process_file(filepath: str, question_content: str = "поле") -> Dict:
     path = Path(filepath)
     if not path.exists():
         print(f"❌ Файл не найден: {filepath}")
@@ -68,35 +30,45 @@ def process_file(filepath: str, question_content: str = "кот") -> Dict:
     print(f"\n📖 Файл: {filepath}")
     print(f"   Символов: {len(text)}")
 
+    # Сборка поля
+    t0 = time.time()
     graph = build_field(text)
-    print(f"   Мод в поле: {len(graph)}")
+    build_time = time.time() - t0
+    print(f"   Сборка: {build_time:.2f} сек ({len(graph)} мод)")
 
-    # Найдём вопрос — моду с content == question_content
-    question = None
-    for m in graph.modes.values():
-        if m.content == question_content:
-            question = m
-            break
+    # Поиск
+    t0 = time.time()
+    answer, exact = search(question_content, graph)
+    search_time = time.time() - t0
 
-    if question is None:
-        print(f"   ⚠️ Вопрос «{question_content}» не найден в поле")
+    if answer is None:
+        print(f"   🔍 «{question_content}»: уточните вопрос ({search_time*1000:.2f} мс)")
         return {
             "name": filepath,
-            "total": len(graph),
-            "max_score": 0,
-            "tie": 0,
-            "zero": len(graph),
-            "one": 0,
-            "two_plus": 0,
+            "mods": len(graph),
+            "build_time": build_time,
+            "search_time": search_time,
+            "answer_len": 0,
+            "exact": False,
         }
 
-    print(f"   Вопрос: «{question.content}» (role={question.role})")
-    return analyze_thickness(graph, [question], filepath)
+    print(f"   🔍 «{question_content}»: {len(answer)} мод, exact={exact} ({search_time*1000:.2f} мс)")
+    for m in answer:
+        print(f"      - {m.role}: {m.content[:60]}")
+
+    return {
+        "name": filepath,
+        "mods": len(graph),
+        "build_time": build_time,
+        "search_time": search_time,
+        "answer_len": len(answer),
+        "exact": exact,
+    }
 
 
 def main():
     print("=" * 60)
-    print("ТЕСТ ТОНКОСТИ ПОЛЯ НА РЕАЛЬНОМ ТЕКСТЕ")
+    print("ТЕСТ ПОИСКА НА РЕАЛЬНОМ ТЕКСТЕ (без резонанса)")
     print("=" * 60)
 
     if len(sys.argv) < 2:
@@ -105,8 +77,7 @@ def main():
         print("   python test_thickness_real.py файл1.txt файл2.txt [--question слово]")
         return
 
-    # Парсинг --question
-    question_content = "кот"  # по умолчанию
+    question_content = "поле"
     files = []
     i = 1
     while i < len(sys.argv):
@@ -125,18 +96,16 @@ def main():
         if r is not None:
             results.append(r)
 
-    # Итог
     if results:
         print("\n" + "=" * 60)
-        print("ИТОГ: ТОНКОСТЬ НА РАЗНЫХ ТЕКСТАХ")
+        print("ИТОГ: СБОРКА + ПОИСК")
         print("=" * 60)
-        print(f"{'Файл':<30} {'Мод':<8} {'Tie':<8} {'Tie%':<8} {'Рез.0%':<8} {'Рез.2+%':<8}")
+        print(f"{'Файл':<28} {'Мод':<8} {'Сборка':<10} {'Поиск':<10} {'Ответ':<8} {'exact':<6}")
         print("-" * 70)
         for r in results:
-            total = r["total"]
-            if total == 0:
-                continue
-            print(f"{r['name'][:28]:<30} {total:<8} {r['tie']:<8} {r['tie']/total*100:<8.1f} {r['zero']/total*100:<8.1f} {r['two_plus']/total*100:<8.1f}")
+            print(f"{r['name'][:26]:<28} {r['mods']:<8} "
+                  f"{r['build_time']:<10.2f} {r['search_time']*1000:<10.2f} "
+                  f"{r['answer_len']:<8} {str(r['exact']):<6}")
 
     print("\n✅ Тест завершён")
 

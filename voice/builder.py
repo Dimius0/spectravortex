@@ -179,141 +179,124 @@ def _layer_syllables(
     return modes
 
 
-def _layer_words(
-    text: str,
-    graph: Graph,
-    syllable_modes: List[Mode],
-) -> List[Mode]:
-    """
-    Слой 1.0 — слова.
-
-    parents = слоги (по content).
-    frozen: не создают новые узлы без нужды.
-    """
-    # Индекс слогов по content
-    syl_by_content: Dict[str, Mode] = {m.content: m for m in syllable_modes}
-
+def _layer_words(text, graph, syllable_modes):
+    """Слой 1.0 — слова. parents = слоги (по подстрокам)."""
+    syl_by_content = {m.content: m for m in syllable_modes}
     words = _split_words(text)
     modes = []
     for word in words:
-        # parents — слоги этого слова
         parent_hashes = []
-        for syl, mode in syl_by_content.items():
-            if syl in word:
-                parent_hashes.append(mode.hash)
+        seen = set()
+        for i in range(len(word)):
+            for j in range(i + 2, min(i + 5, len(word) + 1)):
+                sub = word[i:j]
+                if sub in syl_by_content and sub not in seen:
+                    seen.add(sub)
+                    parent_hashes.append(syl_by_content[sub].hash)
         if not parent_hashes:
-            # Нет слогов — пропускаем (или создаём без parents?)
             continue
         mode = graph.add(Mode(
-            hash="",
-            parents=parent_hashes,
-            role=_guess_role(word),
-            content=word,
+            hash="", parents=parent_hashes,
+            role=_guess_role(word), content=word,
         ))
         modes.append(mode)
     return modes
 
 
-def _layer_phrases(
-    text: str,
-    graph: Graph,
-    word_modes: List[Mode],
-) -> List[Mode]:
-    """
-    Слой 3.0 — словосочетания.
 
-    parents = слова (по content).
-    growing: создают узлы.
-    """
-    word_by_content: Dict[str, Mode] = {m.content: m for m in word_modes}
-
+def _layer_phrases(text, graph, word_modes):
+    """Слой 3.0 — словосочетания. parents = слова (по подстрокам)."""
+    word_by_content = {m.content: m for m in word_modes}
     phrases = _split_phrases(text)
     modes = []
     for phrase in phrases:
         parent_hashes = []
-        for word in phrase.split():
-            if word in word_by_content:
-                parent_hashes.append(word_by_content[word].hash)
+        seen = set()
+        for w in phrase.split():
+            if w in word_by_content and w not in seen:
+                seen.add(w)
+                parent_hashes.append(word_by_content[w].hash)
         if not parent_hashes:
             continue
         mode = graph.add(Mode(
-            hash="",
-            parents=parent_hashes,
-            role="phrase",
-            content=phrase,
+            hash="", parents=parent_hashes,
+            role="phrase", content=phrase,
         ))
         modes.append(mode)
     return modes
 
 
-def _layer_sentences(
-    text: str,
-    graph: Graph,
-    phrase_modes: List[Mode],
-    word_modes: List[Mode],
-) -> List[Mode]:
-    """
-    Слой 10.0 — предложения.
+def _layer_sentences(text, graph, phrase_modes, word_modes):
+    """Слой 10.0 — предложения. parents = фразы + слова (индекс по 1-му слову)."""
+    word_by_content = {m.content: m for m in word_modes}
 
-    parents = фразы + слова (по content).
-    growing: создают узлы.
-    """
-    phrase_by_content: Dict[str, Mode] = {m.content: m for m in phrase_modes}
-    word_by_content: Dict[str, Mode] = {m.content: m for m in word_modes}
+    # Индекс: первое слово фразы → список фраз
+    phrase_by_first: Dict[str, List[Mode]] = {}
+    for m in phrase_modes:
+        parts = m.content.split()
+        if parts:
+            phrase_by_first.setdefault(parts[0], []).append(m)
 
     sentences = _split_sentences(text)
     modes = []
     for sentence in sentences:
         parent_hashes = []
-        # Фразы в предложении
-        for phrase, mode in phrase_by_content.items():
-            if phrase in sentence:
-                parent_hashes.append(mode.hash)
-        # Слова в предложении (если фраз нет)
+        seen = set()
+        sentence_lower = sentence.lower()
+
+        # Фразы: только те, чьё первое слово есть в предложении
+        for w in sentence_lower.split():
+            w_clean = w.strip(".,!?;:")
+            for mode in phrase_by_first.get(w_clean, []):
+                if mode.content in sentence_lower and mode.hash not in seen:
+                    seen.add(mode.hash)
+                    parent_hashes.append(mode.hash)
+
+        # Если фраз нет — слова
         if not parent_hashes:
-            for word in sentence.split():
-                w = word.lower().strip(".,!?;:")
-                if w in word_by_content:
-                    parent_hashes.append(word_by_content[w].hash)
+            for w in sentence_lower.split():
+                w_clean = w.strip(".,!?;:")
+                if w_clean in word_by_content and word_by_content[w_clean].hash not in seen:
+                    seen.add(word_by_content[w_clean].hash)
+                    parent_hashes.append(word_by_content[w_clean].hash)
+
         if not parent_hashes:
             continue
         mode = graph.add(Mode(
-            hash="",
-            parents=parent_hashes,
-            role="sentence",
-            content=sentence,
+            hash="", parents=parent_hashes,
+            role="sentence", content=sentence,
         ))
         modes.append(mode)
     return modes
 
 
-def _layer_paragraphs(
-    text: str,
-    graph: Graph,
-    sentence_modes: List[Mode],
-) -> List[Mode]:
-    """
-    Слой 30.0 — абзацы.
-
-    parents = предложения (по content).
-    growing: создают узлы.
-    """
-    sentence_by_content: Dict[str, Mode] = {m.content: m for m in sentence_modes}
+def _layer_paragraphs(text, graph, sentence_modes):
+    """Слой 30.0 — абзацы. parents = предложения (индекс по 1-му слову)."""
+    # Индекс: первое слово предложения → список предложений
+    sentence_by_first: Dict[str, List[Mode]] = {}
+    for m in sentence_modes:
+        parts = m.content.split()
+        if parts:
+            first = parts[0].lower().strip(".,!?;:")
+            sentence_by_first.setdefault(first, []).append(m)
 
     paragraphs = _split_paragraphs(text)
     modes = []
     for paragraph in paragraphs:
         parent_hashes = []
-        for sentence, mode in sentence_by_content.items():
-            if sentence in paragraph:
-                parent_hashes.append(mode.hash)
+        seen = set()
+        paragraph_lower = paragraph.lower()
+        for w in paragraph_lower.split():
+            w_clean = w.strip(".,!?;:")
+            for mode in sentence_by_first.get(w_clean, []):
+                if mode.content in paragraph and mode.hash not in seen:
+                    seen.add(mode.hash)
+                    parent_hashes.append(mode.hash)
         if not parent_hashes:
             continue
         mode = graph.add(Mode(
-            hash="",
-            parents=parent_hashes,
-            role="paragraph",
-            content=paragraph,
+            hash="", parents=parent_hashes,
+            role="paragraph", content=paragraph,
         ))
         modes.append(mode)
     return modes

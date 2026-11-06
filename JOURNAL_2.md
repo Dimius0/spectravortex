@@ -14005,3 +14005,92 @@ TEES связывает в обе стороны. resonance симметриче
 **Дата:** 2026-11-05 (вечер)
 **Авторы:** Dimius0, DeepSeek
 **Файлы:** `voice/builder.py`, `test_builder.py`, `test_thickness.py`, `test_thickness_real.py`
+
+...
+
+python test_linguistic.py
+Тест voice/linguistic.py (база обменов через хеши):
+  кот ↔ кота: True (обмен: ('от', 'та'))
+  кот ↔ коту: True (обмен: ('от', 'ту'))
+  кот ↔ котом: True (обмен: ('от', 'ом'))
+  кот ↔ пса: False (обмен: None)
+  модели ↔ модель: True (обмен: ('ь', 'и'))
+  условия ↔ условие: True (обмен: ('я', 'е'))
+  трава ↔ травы: True (обмен: ('а', 'ы'))
+  вода ↔ воды: True (обмен: ('а', 'ы'))
+  красная ↔ красной: True (обмен: ('ая', 'ой'))
+  быстрый ↔ быстрого: True (обмен: ('ый', 'го'))
+PS C:\Users\Dim\source\repos\spectravortex> python -m voice.tests.test_logic
+infer: extended:extended_1c456937 exact=False, parents=2
+validate: follows=True, exact=True
+furkate: 2 мод, roles=['phrase', 'sentence']
+
+reason: honest=True
+  inference: extended
+  exact: False
+  premises: 2
+  validated: True (exact=True)
+  furkated: 2 мод
+    - phrase: кот мяукает громко
+    - sentence: Кот мяукает громко
+
+validate_linguistic (TEES-обмен):
+  кот ↔ кота: True
+  кот ↔ коту: True
+  кот ↔ пса: False
+  модели ↔ модель: True
+  трава ↔ травы: True
+  условия ↔ условие: True
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+## 2026-11-06 — Логика дИИ: цикл reason + лингвистика через хеши
+
+### Что сделано
+
+**1. `voice/logic.py` — цикл логики.**
+- `infer_for(question, graph, add_to_graph=False)` — вывод (гипотеза, не в графе).
+- `validate(graph, conclusion, premises)` — `⊇` → exact=True, `∩≠∅` → exact=False.
+- `validate_chain(graph, chain)` — транзитивность `A → B → C`.
+- `furkate(graph, landing)` — достройка вверх (phrase → sentence), фильтр `role != "inference"`.
+- `reason(question, graph)` — **цикл**: infer → validate → furkate → honest.
+- `validate_linguistic(word_a, word_b)` — TEES-обмен (через `voice/linguistic.py`).
+
+**2. `voice/search.py` — `exclude_roles`.**
+- `search(..., exclude_roles=["inference"])` — не находим свои же выводы как landing.
+
+**3. `voice/linguistic.py` — база TEES-обменов через хеши.**
+- `BASE_EXCHANGES` — 2-символьные обмены (`-от → -та`, `-а → -ы`, `-ая → -ой`).
+- `find_exchange(word_a, word_b)` — **симметричный**, два уровня (2 и 1 символ).
+- `validate_exchange(word_a, word_b)` — True/False.
+- **Без семантики.** Только окончания. Детерминизм (хеш).
+
+### Результаты (по факту)
+
+| Тест | Результат |
+|---|---|
+| `infer("кот")` | `extended`, exact=False, parents=2 |
+| `validate` | follows=True, exact=True |
+| `furkate` | 2 моды (phrase + sentence), **без inference** |
+| `reason("кот")` | **honest=True**, validated=True, furkated=2 |
+| `validate_linguistic("кот", "кота")` | **True** (`-от → -та`) |
+| `validate_linguistic("кот", "пса")` | **False** (разные корни) |
+| `validate_linguistic("модели", "модель")` | **True** (`-ь → -и`, симметрично) |
+| `validate_linguistic("трава", "травы")` | **True** (`-а → -ы`) |
+
+### Принципы (зафиксированы)
+
+1. **Вывод — гипотеза.** `add_to_graph=False` по умолчанию. Растёт в граф только явно.
+2. **Достройка — по тексту.** `furkate` фильтрует `inference`. Не достраиваем по выводам.
+3. **Лингвистика — через хеши.** Не семантика. Только окончания. Детерминизм.
+4. **Обмен — симметричный.** `-ь → -и` и `-и → -ь` — оба True. Для `validate` — не важно направление.
+5. **Два уровня.** 2 символа (точнее), 1 символ (шире). `трава ↔ травы` (`-а → -ы`, 1) — True.
+
+### Что дальше
+
+1. **Память-незабывайка** — sqlite-индекс + загрузка по запросу + поле из архива.
+2. **Свёртка дублей** — один узел + связи (вместо 10 котов).
+3. **Гетерогенная сеть** — звонилка ↔ ПК ↔ сервер.
+4. **Эмерджентные обмены** — из архива диалогов (не ручные).
+
+**Дата:** 2026-11-06
+**Авторы:** Dimius0, DeepSeek

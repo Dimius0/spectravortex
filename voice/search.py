@@ -1,127 +1,144 @@
 # voice/search.py
 """
-Search — поиск как детерминированное проявление.
+Search — честный ответ через решалки.
 
-Собирает: graph (резонанс) + focus (трансфокатор) + extend (фуркация) + emission (акт).
-
-Без утечек:
-- focus ограничен (фокус + своп)
-- focus_modes ограничен k
-- extend_mode не добавляет в граф
-- emit не кэширует
-- Vortex.field_energy ограничен max_energy
-- нет циклических ссылок
+Схема:
+1. grover-поиск по content — точка высадки (O(N)).
+2. Много слов → пересечение related (общие ветки).
+3. Расширение: sentence > phrase > word — до focus_k кандидатов нужного слоя.
+4. Неоднозначность: если content встречается с разными role — все landing (уточни).
+5. exact = (len(answer) == 1) — честно.
 """
 
 from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from .emission import Vortex, emit
-from .extend import extend_mode
-from .focus import Focus
-from .graph import Graph
-from .mode import Mode
+from voice.graph import Graph
+from voice.mode import Mode
+
+
+_LAYER_PRIORITY = {"sentence": 3, "phrase": 2, "word": 1}
+
+
+def _find_by_content(graph: Graph, content: str) -> List[Mode]:
+    content_lower = content.lower()
+    return [m for m in graph.modes.values() if m.content.lower() == content_lower]
+
+
+def _related_set(graph: Graph, landing: Mode, focus_k: int) -> set:
+    """Множество hash related (BFS вверх), пока не наберём focus_k или кончатся связи."""
+    visited = {landing.hash}
+    frontier = [landing.hash]
+    related_hashes: set = set()
+    while frontier and len(related_hashes) < focus_k:
+        next_frontier = []
+        for h in frontier:
+            m = graph.get(h)
+            if m is None:
+                continue
+            for c_hash in graph.children(m):
+                if c_hash not in visited:
+                    visited.add(c_hash)
+                    related_hashes.add(c_hash)
+                    next_frontier.append(c_hash)
+        frontier = next_frontier
+    return related_hashes
+
+
+def _pick_focus(
+    graph: Graph,
+    landing: Mode,
+    common: set,
+    focus_k: int,
+) -> List[Mode]:
+    """
+    Фокус: до focus_k кандидатов из максимального слоя (sentence > phrase > word).
+
+    Один BFS вверх. На каждом depth:
+    - новые related (не visited), фильтр по common;
+    - если слой кандидата выше текущего best_priority — сброс best;
+    - если равен — добавляем.
+    Стоп: len(best) >= focus_k или frontier пуст.
+    """
+    visited = {landing.hash}
+    frontier = [landing.hash]
+
+    best_priority = 0
+    best: List[Mode] = []
+
+    while frontier and len(best) < focus_k:
+        next_frontier = []
+        for h in frontier:
+            m = graph.get(h)
+            if m is None:
+                continue
+            for c_hash in graph.children(m):
+                if c_hash in visited:
+                    continue
+                visited.add(c_hash)
+                next_frontier.append(c_hash)
+
+                if c_hash not in common:
+                    continue
+                c = graph.get(c_hash)
+                if c is None:
+                    continue
+
+                p = _LAYER_PRIORITY.get(c.role, 0)
+                if p > best_priority:
+                    best_priority = p
+                    best = [c]
+                elif p == best_priority and p > 0:
+                    best.append(c)
+        frontier = next_frontier
+
+    return best[:focus_k]
 
 
 def search(
-    question: List[Mode],
+    question: str,
     graph: Graph,
     focus_k: int = 3,
-    use_focus: bool = False,
-    use_emission: bool = True,
-    max_depth: int = 3,
-    vortex: Optional[Vortex] = None,
-) -> Tuple[Optional[Mode], bool, int]:
-    """
-    Поиск ответа.
+    exclude_roles: Optional[List[str]] = None,
+) -> Tuple[Optional[List[Mode]], bool]:
+    words = [w for w in question.lower().split() if w]
+    if not words:
+        return None, False
 
-    1. Если use_focus — сузить через Focus (трансфокатор).
-    2. graph.search — резонанс (tie-break: hash).
-    3. Если не exact и use_focus — extend_mode (фуркация) через focus.
-    4. Если use_emission — emit (акт).
+    exclude = set(exclude_roles or [])
 
-    Возвращает: (mode, exact, score).
-    - mode=None, если граф пуст или резонанс = 0.
-    - exact=True, если максимум единственный.
-    - score — резонанс (целое).
+    # 1. Landing для каждого слова
+    all_landings: List[List[Mode]] = []
+    for word in words:
+        landings = _find_by_content(graph, word)
+        if exclude:
+            landings = [m for m in landings if m.role not in exclude]
+        if not landings:
+            return None, False
+        landings.sort(key=lambda m: m.hash)
+        all_landings.append(landings)
 
-    Параметры:
-        question — список мод (вопрос)
-        graph — граф (длительная память)
-        focus_k — k для трансфокатора (если use_focus)
-        use_focus — использовать ли трансфокатор
-        use_emission — использовать ли акт (vortex)
-        max_depth — глубина фуркации (extend)
-        vortex — вихрь (если None — создать новый)
-    """
-    if not question:
-        return None, False, 0
+    # 2. Неоднозначность: одно слово, но разные role → все landing (уточни)
+    if len(words) == 1:
+        roles = {m.role for m in all_landings[0]}
+        if len(roles) > 1:
+            return all_landings[0], False
 
-    # 1. Фокус (если нужен)
-    focus_modes: List[Mode] = []
-    if use_focus:
-        focus = Focus(focus_size=focus_k)
-        # Добавляем все моды графа в фокус (трансфокатор сузит)
-        for m in graph.modes.values():
-            focus.add(m.hash, m)
-        # Берём только фокус (не своп) — O(k)
-        focused_hashes = focus.order()
-        focus_modes = [
-            graph.get(h) for h in focused_hashes if graph.get(h) is not None
-        ]
+    # 3. Related-множества (пересечение для многословных)
+    related_sets = [
+        _related_set(graph, landings[0], focus_k)
+        for landings in all_landings
+    ]
 
-    # 2. Поиск (резонанс)
-    base, exact, score = graph.search(question)
+    common = set.intersection(*related_sets) if related_sets else set()
+    if not common:
+        return None, False
 
-    # 3. Extend (если не exact и есть focus)
-    if not exact and focus_modes and base is not None:
-        extended = extend_mode(
-            base, focus_modes, graph, max_depth=max_depth
-        )
-        # extended — новая мода (не в графе). Возвращаем её.
-        # exact = False (не точный ответ, а достроенный)
-        if use_emission:
-            emit(extended, vortex=vortex, intensity=float(score))
-        return extended, False, score
+    # 4. Первый landing + фокус
+    first_landing = all_landings[0][0]
+    focus = _pick_focus(graph, first_landing, common, focus_k)
 
-    # 4. Emission (акт) для точного ответа
-    if use_emission and base is not None:
-        emit(base, vortex=vortex, intensity=float(score))
-
-    return base, exact, score
-
-
-def search_simple(
-    question: List[Mode],
-    graph: Graph,
-) -> Tuple[Optional[Mode], bool, int]:
-    """
-    Упрощённый поиск: без фокуса, без акта.
-
-    Только резонанс + tie-break (hash).
-    """
-    return graph.search(question)
-
-
-def search_with_focus(
-    question: List[Mode],
-    graph: Graph,
-    focus_k: int = 3,
-    max_depth: int = 3,
-    vortex: Optional[Vortex] = None,
-) -> Tuple[Optional[Mode], bool, int]:
-    """
-    Поиск с фокусом и фуркацией (без явного вызова search).
-
-    Удобная обёртка: use_focus=True, use_emission=True.
-    """
-    return search(
-        question=question,
-        graph=graph,
-        focus_k=focus_k,
-        use_focus=True,
-        use_emission=True,
-        max_depth=max_depth,
-        vortex=vortex,
-    )
+    answer = [first_landing] + focus
+    exact = len(answer) == 1
+    return answer, exact
