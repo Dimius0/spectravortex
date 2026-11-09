@@ -332,41 +332,62 @@ def _layer_text(
 def build_field(
     text: str,
     graph: Optional[Graph] = None,
+    layers: Optional[List[str]] = None,
 ) -> Graph:
     """
     Собрать поле (граф мод) из текста.
 
-    Все 7 слоёв. Связи — через parents (сразу).
-    Детерминизм: те же слова → те же хеши.
-
     Параметры:
         text — исходный текст.
-        graph — существующий граф (если нужно добавить в него).
+        graph — существующий граф.
+        layers — список слоёв. None = все 7.
+                 ["syllable", "word", "phrase", "sentence"] = только 4.
 
     Возвращает: Graph (поле).
     """
     if graph is None:
         graph = Graph()
 
+    # Все слои по умолчанию
+    if layers is None:
+        layers = ["char", "syllable", "word", "phrase",
+                  "sentence", "paragraph", "text"]
+
     # Слой 0.1 — буквы
-    char_modes = _layer_chars(text, graph)
+    char_modes = _layer_chars(text, graph) if "char" in layers else []
 
     # Слой 0.3 — слоги
-    syllable_modes = _layer_syllables(text, graph, char_modes)
+    syllable_modes = (
+        _layer_syllables(text, graph, char_modes)
+        if "syllable" in layers else []
+    )
 
     # Слой 1.0 — слова
-    word_modes = _layer_words(text, graph, syllable_modes)
+    word_modes = (
+        _layer_words(text, graph, syllable_modes)
+        if "word" in layers and syllable_modes else []
+    )
 
     # Слой 3.0 — словосочетания
-    phrase_modes = _layer_phrases(text, graph, word_modes)
+    phrase_modes = (
+        _layer_phrases(text, graph, word_modes)
+        if "phrase" in layers and word_modes else []
+    )
 
     # Слой 10.0 — предложения
-    sentence_modes = _layer_sentences(text, graph, phrase_modes, word_modes)
+    sentence_modes = (
+        _layer_sentences(text, graph, phrase_modes, word_modes)
+        if "sentence" in layers and (phrase_modes or word_modes) else []
+    )
 
     # Слой 30.0 — абзацы
-    paragraph_modes = _layer_paragraphs(text, graph, sentence_modes)
+    paragraph_modes = (
+        _layer_paragraphs(text, graph, sentence_modes)
+        if "paragraph" in layers and sentence_modes else []
+    )
 
     # Слой 100.0 — весь текст
-    _layer_text(text, graph, paragraph_modes)
+    if "text" in layers and paragraph_modes:
+        _layer_text(text, graph, paragraph_modes)
 
     return graph

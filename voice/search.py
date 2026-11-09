@@ -133,6 +133,12 @@ def search(
 
     common = set.intersection(*related_sets) if related_sets else set()
     if not common:
+        # Fallback — память (conversations)
+        from voice.memory import search_memory
+        mem_results = search_memory(question, limit=focus_k)
+        if mem_results:
+            # Возвращаем как «моды» (псевдо)
+            return mem_results, False
         return None, False
 
     # 4. Первый landing + фокус
@@ -142,3 +148,35 @@ def search(
     answer = [first_landing] + focus
     exact = len(answer) == 1
     return answer, exact
+
+# ----------------------------------------------------------------------
+# search_with_memory — граф + память (fallback)
+# ----------------------------------------------------------------------
+
+def search_with_memory(
+    question: str,
+    graph: Graph,
+    focus_k: int = 3,
+    use_memory: bool = True,
+) -> Tuple[Optional[List], bool, str]:
+    """
+    Поиск с памятью: сначала граф, потом память (если граф пуст).
+
+    Возвращает: (results, exact, source).
+    - source = "graph" — из графа (Mode).
+    - source = "memory" — из памяти (кортежи hash, role, content).
+    - source = "none" — ничего.
+    """
+    # 1. Граф
+    answer, exact = search(question, graph, focus_k=focus_k)
+    if answer is not None:
+        return answer, exact, "graph"
+
+    # 2. Память (fallback)
+    if use_memory:
+        from voice.memory import search_memory
+        mem_results = search_memory(question, limit=focus_k)
+        if mem_results:
+            return mem_results, False, "memory"
+
+    return None, False, "none"    
