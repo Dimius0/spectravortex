@@ -23,6 +23,9 @@ from typing import List, Dict, Optional, Set, Tuple
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 # Импортируем маяк (если доступен)
 try:
@@ -2388,7 +2391,7 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                 node_address = post_data.get('node_address', '').strip()
                 if not node_address:
                     self._send_json({'status': 'error', 'message': 'Адрес узла не указан'}, 400)
-                    return
+                    return                    
 
                 my_portal = self.beacon.portal
                 my_beacon = self.beacon.beacon_id
@@ -2428,7 +2431,44 @@ class ForestServer(http.server.SimpleHTTPRequestHandler):
                 self._send_json({'status': 'ok', 'messages': unique[-50:]})
             except Exception as e:
                 logging.exception('chat/messages error')
-                self._send_json({'status': 'error', 'message': str(e)}, 500)        
+                self._send_json({'status': 'error', 'message': str(e)}, 500)
+
+        elif self.path == '/memory/search':
+            # 🧠 Поиск по памяти (conversations_layers_full.db)
+            try:
+                post_data = self._parse_post_data() or {}
+                query = post_data.get('query', '').strip()
+                limit = int(post_data.get('limit', 5))
+                
+                if not query:
+                    self._send_json({'status': 'error', 'message': 'Нужен query'}, 400)
+                    return
+                
+                from voice.memory import search_memory
+                results = search_memory(query, limit=limit)
+                
+                if not results:
+                    self._send_json({'status': 'ok', 'query': query, 'count': 0, 'results': []})
+                    return
+                
+                out = []
+                for h, role, content in results:
+                    out.append({
+                        'hash': h,
+                        'role': role,
+                        'content': content[:500],
+                        'full_length': len(content),
+                    })
+                
+                self._send_json({
+                    'status': 'ok',
+                    'query': query,
+                    'count': len(out),
+                    'results': out,
+                })
+            except Exception as e:
+                logging.exception('memory/search error')
+                self._send_json({'status': 'error', 'message': str(e)}, 500)                
         
         else:
             self.send_error(404, "Endpoint not found")
@@ -3190,7 +3230,18 @@ if __name__ == '__main__':
         server.serve_forever()
     except KeyboardInterrupt:
         print("\n🌲 Лес засыпает...")
+        # 1. Сначала останавливаем сервер (без блокировки)
+        try:
+            server.shutdown()
+            server.server_close()
+        except Exception:
+            pass
+        # 2. Потом — маяк (в try/except, без зависания)
         if beacon:
-            beacon.extinguish()
-        server.shutdown()
-        server.server_close()
+            try:
+                beacon.extinguish()
+            except Exception:
+                pass
+        # 3. Жёсткий выход (освобождает RAM, daemon-потоки)
+        import os
+        os._exit(0)

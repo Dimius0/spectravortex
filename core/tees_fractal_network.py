@@ -102,10 +102,10 @@ class Agent:
             task_type = task.type or task_data.get('type', 'generic')
             
             if task_type == 'focus':
-                print(f"  🎯 focus branch: points={len(task_data.get('points', []))}, k={task_data.get('k', 3)}")
-                points = task_data.get('points', [])
+                #print(f"  🎯 focus branch: points={len(task_data.get('points', []))}, k={task_data.get('k', 3)}")
+                points = task_data.get('points', [])   
                 k = task_data.get('k', 3)
-                
+         
                 if self._focus_core is None:
                     from core.focus_core import FocusCore
                     self._focus_core = FocusCore(
@@ -599,8 +599,7 @@ class AdaptiveFractal:
         task = self.vortex.pass_through(task, self.time_scale, self.time_scale)
 
         agent.solve(task)
-        print(f"  🔍 [{self.id}] {task.id} → mode={mode}, "
-            f"result={task.data.get('_result') if isinstance(task.data, dict) else 'not_dict'}")
+        # Спам убран: только итог (astronomer логирует результат).
         self.agent_pool.release(agent)
         self.metrics['tasks_completed'] += 1
         
