@@ -344,25 +344,13 @@ class ExchangeAnalyzer:
     def find_carrier(self, lemma_a: str, lemma_b: str) -> Optional[Tuple[str, Optional[str]]]:
         end_a = self._word_ending(lemma_a)
         end_b = self._word_ending(lemma_b)
-        
+
+        # Только точное совпадение (без мягкого fallback)
         for pattern in self.exchange_patterns:
             if pattern.source_ending == end_a and pattern.receiver_ending == end_b:
                 carrier = pattern.carriers.most_common(1)[0][0]
                 return (carrier, pattern.router)
-        
-        for pattern in self.exchange_patterns:
-            if pattern.source_ending == end_a:
-                carrier = pattern.carriers.most_common(1)[0][0]
-                return (carrier, pattern.router)
-        
-        all_carriers = Counter()
-        for pattern in self.exchange_patterns:
-            all_carriers.update(pattern.carriers)
-        
-        if all_carriers:
-            carrier = all_carriers.most_common(1)[0][0]
-            return (carrier, None)
-        
+
         return None
     
     def print_rules(self, max_rules: int = 30):
