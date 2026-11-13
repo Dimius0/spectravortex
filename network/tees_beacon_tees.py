@@ -585,6 +585,20 @@ class Beacon:
         # 🌀 v2.10: фрактал использует общую экономику и навык узла
         self.fractal.economy = self.economy
         self.fractal.skill_index = self.skill_index
+
+        # 🧪 v3.4: профилировщик при старте узла
+        # Загружает профиль из ~/.tees_hardware_<beacon_id>.json (если есть),
+        # иначе прогоняет 5–10 сек тестов и пишет файл.
+        try:
+            from core.tees_profiler import profile_node
+            self.profile = profile_node(self.beacon_id)
+            limits = (self.profile or {}).get('limits', {})
+            print(f"  🧪 Профиль: gpu_parallel_max_k={limits.get('gpu_parallel_max_k', '?')}, "
+                  f"gpu_linear_max_n={limits.get('gpu_linear_max_n', '?')}, "
+                  f"fractal_learn={limits.get('fractal_network_throughput_learn', '?')}")
+        except Exception as e:
+            print(f"  ⚠️ Профилировщик: {e}")
+            self.profile = None
         
         # 🔧 v2.5: UDP-сокеты для поля
         self._field_emit_sock = None
@@ -1130,6 +1144,11 @@ class Beacon:
                     'blocks': len(self.adventure_map),
                     'neighbors': len(self.neighbors)
                 }
+
+                # 🧪 v3.4: публикуем свой профиль (limits) в поле
+                # Соседи видят: кто на что способен (GPU, CPU, звонилка).
+                if hasattr(self, 'profile') and self.profile:
+                    state['profile'] = self.profile.get('limits', {})
 
                 # 🌐 v2.5: излучаем метаданные текущей задачи (не данные!)
                 # 🌀 v2.10: из фрактала, если есть; иначе — из astronomer
@@ -2618,6 +2637,7 @@ class Beacon:
                         'blocks_mined': self.server.beacon.blocks_mined,
                         'ores_shared': self.server.beacon.ores_shared,
                         'symbiosis_count': len(self.server.beacon.symbiosis_connections),
+                        'profile': (self.server.beacon.profile or {}).get('limits', {}) if hasattr(self.server.beacon, 'profile') else {},
                         'field_state': self.server.beacon.get_field_state(),
                     })
                 elif p == '/map':
