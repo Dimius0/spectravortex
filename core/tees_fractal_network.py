@@ -152,12 +152,106 @@ class Agent:
                 elif task_type == 'grover':
                     n_items = task_data.get('n_items', 100000)
                     target = task_data.get('target', n_items - 1)
-                    data = list(range(n_items))
-                    result = self.cluster.grover_search_parallel(data, target)
-                    del data
+                    solver = task_data.get('_solver', 'grover_cpu')
+
+                    # 🧪 v3.4: GPU-кэш (cupy). Если n > gpu_linear_max_n —
+                    # разбиваем на зоны по ZONE_SIZE (ранний выход).
+                    # Fallback — CPU (cluster.grover_search_parallel).
+                    # 🧪 v3.4: int64 если target > 2^31-1 (2.1B) — иначе int32
+                    # int64: 8 байт на элемент; зона 100M int64 = 800 MB (влезет в 6 GB)
+                    USE_INT64 = target > 2_147_483_647
+                    if USE_INT64:
+                        ZONE_SIZE = 100_000_000  # 100M int64 = 800 MB
+                    else:
+                        ZONE_SIZE = 200_000_000  # 200M int32 = 800 MB
+                    result = None
+                    if solver == 'grover_gpu_cache':
+                        try:
+                            import cupy as cp
+                            if n_items <= ZONE_SIZE:
+                                # Одна зона — как раньше
+                                data_gpu = cp.arange(n_items, dtype=(cp.int64 if USE_INT64 else cp.int32))
+                                found_arr = cp.where(data_gpu == target)[0]
+                                if len(found_arr):
+                                    result = {
+                                        'found': True,
+                                        'index': int(found_arr[0].item()),
+                                        'partitions': 1,
+                                        'candidates': 1,
+                                    }
+                                else:
+                                    result = {
+                                        'found': False,
+                                        'index': -1,
+                                        'partitions': 1,
+                                        'candidates': 0,
+                                    }
+                                del data_gpu, found_arr
+                            else:
+                                # Много зон — последовательно, ранний выход
+                                found_index = None
+                                n_zones = (n_items + ZONE_SIZE - 1) // ZONE_SIZE
+                                for z in range(n_zones):
+                                    zone_start = z * ZONE_SIZE
+                                    zone_end = min(zone_start + ZONE_SIZE, n_items)
+                                    zone_size = zone_end - zone_start
+                                    if target < zone_start or target >= zone_end:
+                                        # Цель не в этой зоне — пропускаем
+                                        continue
+                                    data_gpu = cp.arange(zone_start, zone_end, dtype=(cp.int64 if USE_INT64 else cp.int32))
+                                    found_arr = cp.where(data_gpu == target)[0]
+                                    if len(found_arr):
+                                        found_index = zone_start + int(found_arr[0].item())
+                                        del data_gpu, found_arr
+                                        break
+                                    del data_gpu, found_arr
+                                if found_index is not None:
+                                    result = {
+                                        'found': True,
+                                        'index': found_index,
+                                        'partitions': n_zones,
+                                        'candidates': 1,
+                                    }
+                                else:
+                                    result = {
+                                        'found': False,
+                                        'index': -1,
+                                        'partitions': n_zones,
+                                        'candidates': 0,
+                                    }
+                            cp.get_default_memory_pool().free_all_blocks()
+                        except Exception as e:
+                            print(f"  ⚠️ GPU grover failed ({e}), fallback to CPU")
+                            result = None
+
+                    if result is None:
+                        # CPU fallback — только если n <= safety_limit (иначе MemoryError)
+                        try:
+                            import psutil
+                            free_gb = psutil.virtual_memory().available / (1024 ** 3)
+                        except Exception:
+                            free_gb = 1.0
+                        # ~28 байт на Python int в list(range(n)) + запас
+                        safety_n = int(free_gb * 1024**3 * 0.5 / 28)
+                        if n_items > safety_n:
+                            result = {
+                                'found': False,
+                                'index': -1,
+                                'partitions': 0,
+                                'candidates': 0,
+                                'error': 'hardware_limit',
+                                'n': n_items,
+                                'safety_n': safety_n,
+                                'message': f'Требуется GPU (n={n_items} > safety_n={safety_n})',
+                            }
+                        else:
+                            data = list(range(n_items))
+                            result = self.cluster.grover_search_parallel(data, target)
+                            del data
+
                     task_data['_result'] = {
                         **result,
-                        'solver': task_data.get('_solver', 'unknown'),
+                        'solver': solver,
                     }
                 
                 elif task_type == 'sha256':

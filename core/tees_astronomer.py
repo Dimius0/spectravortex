@@ -108,7 +108,7 @@ class AstroModule:
 
                 # 🎯 Границы: какой решатель (адаптивно от железа)
                 n = len(task.get('cities', [])) or task.get('n_items', 0) or 1
-                solver = get_solver(task.get('type', 'generic'), n)
+                solver = get_solver(task.get('type', 'generic'), n, beacon_id=self.beacon.beacon_id)
                 task['_solver'] = solver
 
                 fractal_task = FractalTask(
