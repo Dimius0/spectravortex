@@ -17369,3 +17369,6 @@ PS C:\Users\Dim\source\repos\spectravortex>
 
 **Р”Р°С‚Р°:** 2026-11-15
 **РђРІС‚РѕСЂС‹:** Dimius0, DeepSeek
+---
+**убликация на Zenodo:** етод иланы (DOI: [10.5281/zenodo.24239631](https://doi.org/10.5281/zenodo.24239631)). Defensive Publication (prior art). 2026-11-15.
+
