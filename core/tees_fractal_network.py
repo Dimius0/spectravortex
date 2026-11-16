@@ -78,6 +78,86 @@ class Task:
     status: str = 'pending'
     transfer_depth: int = 0
 
+def _find_pattern_vectorized(field, pattern, backend=None):
+    """
+    Метод Миланы (десантирование + плацдарм).
+    field: np.ndarray или cp.ndarray
+    pattern: np.ndarray или cp.ndarray
+    """
+    import numpy as np
+
+    if backend is None:
+        try:
+            import cupy as cp
+            XP = cp
+        except ImportError:
+            XP = np
+    else:
+        XP = backend
+
+    # 🔧 Конверсия в XP-массив (если backend — cupy, а field — numpy)
+    if XP is not np:
+        if not isinstance(field, XP.ndarray):
+            field = XP.asarray(field)
+        if not isinstance(pattern, XP.ndarray):
+            pattern = XP.asarray(pattern)
+    else:
+        if not isinstance(field, np.ndarray):
+            field = np.asarray(field)
+        if not isinstance(pattern, np.ndarray):
+            pattern = np.asarray(pattern)
+
+    h, w = field.shape
+    ph, pw = pattern.shape
+
+    # 1. Характерная точка (центр)
+    cy, cx = ph // 2, pw // 2
+    val = pattern[cy, cx]
+    if val == 0:
+        for y in range(ph):
+            for x in range(pw):
+                if pattern[y, x] != 0:
+                    cy, cx = y, x
+                    val = pattern[y, x]
+                    break
+            if val != 0:
+                break
+
+    # 2. Десантирование
+    ys, xs = XP.where(field == val)
+    if len(ys) == 0:
+        return []
+
+    # 3. Кандидаты
+    y0s = ys - cy
+    x0s = xs - cx
+    valid = (y0s >= 0) & (x0s >= 0) & (y0s + ph <= h) & (x0s + pw <= w)
+    y0s = y0s[valid]
+    x0s = x0s[valid]
+    if len(y0s) == 0:
+        return []
+
+    # 4. Векторная проверка
+    dy = XP.arange(ph)
+    dx = XP.arange(pw)
+    yy = y0s[:, None, None] + dy[None, :, None]
+    xx = x0s[:, None, None] + dx[None, None, :]
+    windows = field[yy, xx]
+
+    matches = XP.all(windows == pattern, axis=(-2, -1))
+    idx = XP.where(matches)[0]
+    idx = idx.get() if hasattr(idx, 'get') else idx
+
+    # 🔧 int() от cupy-скаляра — через .item() для чистоты
+    result = []
+    for i in idx:
+        y0 = y0s[i]
+        x0 = x0s[i]
+        y0 = int(y0.item()) if hasattr(y0, 'item') else int(y0)
+        x0 = int(x0.item()) if hasattr(x0, 'item') else int(x0)
+        result.append((y0, x0))
+    return result    
+
 
 class Agent:
     """⚛️ Простой агент — рабочая единица фрактала."""
@@ -97,12 +177,11 @@ class Agent:
         task.status = 'solving'
         
         try:
-            # 🎯 focus — не требует кластера, FocusCore самодостаточен
+            # 🎯 focus и pattern — не требуют кластера, самодостаточны
             task_data = task.data if isinstance(task.data, dict) else {}
             task_type = task.type or task_data.get('type', 'generic')
             
             if task_type == 'focus':
-                #print(f"  🎯 focus branch: points={len(task_data.get('points', []))}, k={task_data.get('k', 3)}")
                 points = task_data.get('points', [])   
                 k = task_data.get('k', 3)
          
@@ -128,6 +207,26 @@ class Agent:
                     'stats': self._focus_core.stats(),
                     'solver': task_data.get('_solver', 'unknown'),
                 }
+                task.data = task_data
+            
+            elif task_type == 'pattern':
+                # 🧪 Метод Миланы: десантирование + плацдарм (самодостаточен)
+                field = task_data.get('field')
+                pattern_data = task_data.get('pattern')  # переименуем, чтобы не путать с task_type
+
+                if field is not None and pattern_data is not None:
+                    try:
+                        matches = _find_pattern_vectorized(field, pattern_data)
+                        task_data['_result'] = {
+                            'matches': matches,
+                            'count': len(matches),
+                            'method': 'milana_pattern',
+                            'solver': 'pattern_vision',
+                        }
+                    except Exception as e:
+                        task_data['_result'] = {'error': str(e)}
+                else:
+                    task_data['_result'] = {'error': 'no_field_or_pattern'}
                 task.data = task_data
             
             elif self.cluster is not None:
@@ -157,8 +256,6 @@ class Agent:
                     # 🧪 v3.4: GPU-кэш (cupy). Если n > gpu_linear_max_n —
                     # разбиваем на зоны по ZONE_SIZE (ранний выход).
                     # Fallback — CPU (cluster.grover_search_parallel).
-                    # 🧪 v3.4: int64 если target > 2^31-1 (2.1B) — иначе int32
-                    # int64: 8 байт на элемент; зона 100M int64 = 800 MB (влезет в 6 GB)
                     USE_INT64 = target > 2_147_483_647
                     if USE_INT64:
                         ZONE_SIZE = 100_000_000  # 100M int64 = 800 MB
