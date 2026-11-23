@@ -3,27 +3,61 @@
 Logic — вывод, проверка, достройка. Без семантики. Только структура.
 
 Три операции:
-    infer_for(question, graph)   — вывод из вопроса (через search + build)
+    infer_for(question, graph)   — вывод из вопроса (через search + связку)
     validate(graph, conclusion, premises) — проверка: вывод следует из посылок?
-    furkate(graph, landing)      — достройка вверх (children → sentence), временно
+    furkate(graph, landing)      — достройка ВВЕРХ (parents → sentence)
 
 Принципы:
-- Структура первична. Вывод = мода с parents = посылки.
-- Role вывода = "inference" (отличать от фактов: noun/verb).
+- Структура первична. Вывод = узел, у которого parents = посылки.
+- Role вывода = "inference" (отличать от фактов: noun/phrase).
 - validate: ⊆ → exact=True, ∩≠∅ → exact=False.
-- infer_for добавляет в граф (add_to_graph=True по умолчанию).
-- furkate не добавляет (extend_mode, временно).
+- add_to_graph=False — вывод временный (тень), граф не растёт.
 - Без семантики, без резонанса, без эвристик.
+
+Работает с графом из voice/builder.py:
+Node(hash/role/content), graph.get/children/parents/add/link.
 """
 
 from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from voice.graph import Graph
-from voice.mode import Mode
-from voice.search import search as search_fn
-from voice.extend import extend_mode
+from voice.search import search as search_fn, _norm
+
+
+# ----------------------------------------------------------------------
+# Утилиты: родители узла в обеих формах
+# ----------------------------------------------------------------------
+
+def _parents_of(graph, node) -> list:
+    """Список хешей родителей: у тени — атрибут, у узла — граф."""
+    ps = getattr(node, "parents", None)
+    if ps is not None:
+        return list(ps)
+    try:
+        return list(graph.parents(node))
+    except Exception:
+        return []
+
+
+class _Shadow:
+    """Временный вывод без записи в граф: держит посылки при себе."""
+
+    def __init__(self, premises, content: str):
+        self.hash = None
+        self.role = "inference"
+        self.content = content
+        self.parents = [_norm(p)[0] for p in premises]
+
+
+def _link_inference(graph, premises, content: str):
+    """Узел-вывод в графе; посылки становятся его родителями."""
+    inf = graph.add("inference", content)
+    for p in premises:
+        pnode = graph.get(_norm(p)[0])
+        if pnode is not None:      # кортежи из памяти пропускаем
+            graph.link(pnode, inf)
+    return inf
 
 
 # ----------------------------------------------------------------------
@@ -32,153 +66,139 @@ from voice.extend import extend_mode
 
 def infer_for(
     question: str,
-    graph: Graph,
+    graph,
     focus_k: int = 3,
-    add_to_graph: bool = False,  # ← по умолчанию False
-) -> Tuple[Optional[Mode], bool]:
+    add_to_graph: bool = False,
+) -> Tuple[Optional[object], bool]:
     """
     Вывод из вопроса.
 
-    1. search(question, graph, exclude_roles=["inference"]) → landing + фокус.
-    2. graph.build(children=посылки, role="inference", content=question).
-    3. Если add_to_graph — добавить в граф; иначе — extend_mode (временно).
+    1. search(question, graph, exclude_roles=["inference"]) → посылки.
+    2. Вывод = узел с role="inference" и parents=посылки.
+       add_to_graph=True — записать в граф; False — тень (временно).
 
-    Возвращает: (inference_mode, exact).
+    Возвращает: (inference, exact).
     - exact = (len(answer) == 1) — как в search.
     - None, если search не нашёл.
     """
     answer, exact = search_fn(
         question, graph, focus_k=focus_k,
-        exclude_roles=["inference"],  # ← не находим свои же выводы
+        exclude_roles=["inference"],   # не находим свои же выводы
     )
     if answer is None:
         return None, False
 
-    # Посылки = landing + фокус (все моды из ответа search)
     premises = answer
 
     if add_to_graph:
-        inference = graph.build(
-            children=premises,
-            role="inference",
-            content=question,
-        )
+        inference = _link_inference(graph, premises, question)
     else:
-        inference = extend_mode(
-            base=premises[0],
-            focus=premises[1:],
-            graph=graph,
-            max_depth=3,
-        )
+        inference = _Shadow(premises, question)
 
     return inference, exact
 
-def validate(
-    graph: Graph,
-    conclusion: Mode,
-    premises: List[Mode],
-) -> Tuple[bool, bool]:
-    """
-    Проверить, что conclusion следует из premises.
-
-    - conclusion.parents ⊇ premises.hashes → exact=True.
-    - conclusion.parents ∩ premises.hashes ≠ ∅ → exact=False.
-    - Иначе → (False, False) — не следует.
-
-    Возвращает: (follows, exact).
-    """
-    premise_hashes = {p.hash for p in premises}
-    conclusion_parents = set(conclusion.parents)
-
-    if premise_hashes <= conclusion_parents:
-        return True, True
-
-    if premise_hashes & conclusion_parents:
-        return True, False
-
-    return False, False
 
 # ----------------------------------------------------------------------
 # validate — проверка вывода
 # ----------------------------------------------------------------------
 
-def validate_chain(
-    graph: Graph,
-    chain: List[Mode],
+def validate(
+    graph,
+    conclusion,
+    premises: List,
 ) -> Tuple[bool, bool]:
     """
-    Проверить цепочку A → B → C.
-    chain[0] → chain[1] → ... → chain[-1].
+    Проверить, что conclusion следует из premises.
 
-    Возвращает: (valid, exact).
-    - valid = True, если каждая следующая мода имеет предыдущую в parents.
-    - exact = True, если цепочка полная (⊇ на каждом шаге).
-    - False, False — если цепочка короче 2 или разрыв.
+    - посылки ⊆ parents вывода  → (True, True)   — полное следование.
+    - посылки ∩ parents ≠ ∅     → (True, False)  — частичное.
+    - иначе                     → (False, False) — не следует.
+    """
+    if conclusion is None:
+        return False, False
+
+    premise_hashes = {_norm(p)[0] for p in premises}
+    conclusion_parents = set(_parents_of(graph, conclusion))
+
+    if premise_hashes and premise_hashes <= conclusion_parents:
+        return True, True
+    if premise_hashes & conclusion_parents:
+        return True, False
+    return False, False
+
+
+def validate_chain(
+    graph,
+    chain: List,
+) -> Tuple[bool, bool]:
+    """
+    Проверить цепочку A → B → C: каждый следующий узел держит предыдущего
+    в parents. exact = True, если на каждом шаге parents предыдущего
+    полностью покрыты parents следующего.
     """
     if len(chain) < 2:
         return False, False
 
-    # 1. Проверка: каждая следующая мода имеет предыдущую в parents
     for i in range(1, len(chain)):
-        prev = chain[i - 1]
-        curr = chain[i]
-        if prev.hash not in curr.parents:
+        prev, curr = chain[i - 1], chain[i]
+        if _norm(prev)[0] not in _parents_of(graph, curr):
             return False, False
 
-    # 2. Проверка полноты: prev.parents ⊆ curr.parents на каждом шаге
     for i in range(1, len(chain)):
-        prev = chain[i - 1]
-        curr = chain[i]
-        if not (set(prev.parents) <= set(curr.parents)):
+        prev, curr = chain[i - 1], chain[i]
+        if not (set(_parents_of(graph, prev)) <= set(_parents_of(graph, curr))):
             return True, False
 
     return True, True
 
 
 # ----------------------------------------------------------------------
-# furkate — достройка вверх (children → sentence)
+# furkate — достройка ВВЕРХ (parents → sentence)
 # ----------------------------------------------------------------------
 
 def furkate(
-    graph: Graph,
-    landing: Mode,
+    graph,
+    landing,
     max_depth: int = 3,
-) -> List[Mode]:
+    max_results: int = 10,
+) -> List:
     """
-    Достроить от landing вверх по children до первого sentence (или max_depth).
-    Не добавляет в граф. Возвращает список related (BFS-порядок).
-    Стоп: нашли sentence на depth или frontier пуст.
-    Фильтр: role != "inference" — достройка по тексту, не по выводам.
+    Достроить от landing ВВЕРХ по parents до sentence. С потолком:
+    сначала собираем предложения, фразы — только если предложения
+    не набрались. Не добавляет в граф.
     """
-    visited = {landing.hash}
-    frontier = [landing.hash]
-    related: List[Mode] = []
+    visited = {_norm(landing)[0]}
+    frontier = [landing]
+    sentences, phrases = [], []
 
     for _ in range(max_depth):
         next_frontier = []
-        found_sentence = False
-        for h in frontier:
-            m = graph.get(h)
-            if m is None:
-                continue
-            for c_hash in graph.children(m):
-                if c_hash in visited:
+        for m in frontier:
+            for p_hash in _parents_of(graph, m):
+                if p_hash in visited:
                     continue
-                visited.add(c_hash)
-                next_frontier.append(c_hash)
-                c = graph.get(c_hash)
-                if c is None:
+                visited.add(p_hash)
+                p = graph.get(p_hash)
+                if p is None:
                     continue
-                if c.role == "inference":  # ← фильтр
+                role = _norm(p)[1]
+                if role == "inference":
                     continue
-                related.append(c)
-                if c.role == "sentence":
-                    found_sentence = True
+                if role == "sentence":
+                    sentences.append(p)
+                    if len(sentences) >= max_results:
+                        return sentences
+                else:
+                    phrases.append(p)
+                    next_frontier.append(p)
         frontier = next_frontier
-        if found_sentence or not frontier:
+        if not frontier:
             break
 
-    return related
+    # предложения первыми, добор фразами до потолка
+    out = sentences + phrases
+    return out[:max_results]
+
 
 # ----------------------------------------------------------------------
 # reason — цикл: infer → validate → furkate
@@ -186,24 +206,20 @@ def furkate(
 
 def reason(
     question: str,
-    graph: Graph,
+    graph,
     focus_k: int = 3,
     add_to_graph: bool = False,
 ) -> dict:
     """
     Полный цикл логики: infer → validate → furkate.
 
-    1. infer_for(question) — вывод (гипотеза).
-    2. validate(graph, inference, premises) — следует ли из посылок.
-    3. furkate(graph, landing) — достройка до sentence (по тексту).
-
     Возвращает dict:
-    - inference: Mode | None — вывод.
+    - inference: узел/тень | None — вывод.
     - exact: bool — вывод точный (одна landing).
-    - premises: List[Mode] — посылки (landing + фокус).
+    - premises: List — посылки (ответ search).
     - validated: bool — вывод следует из посылок.
     - validate_exact: bool — ⊇ (полное следование).
-    - furkated: List[Mode] — достройка (phrase, sentence).
+    - furkated: List — достройка вверх (phrase, sentence).
     - honest: bool — честный ответ (validated и furkated непусто).
     """
     # 1. Вывод
@@ -211,52 +227,65 @@ def reason(
         question, graph, focus_k=focus_k, add_to_graph=add_to_graph
     )
     if inference is None:
-        return {
-            'inference': None,
-            'exact': False,
-            'premises': [],
-            'validated': False,
-            'validate_exact': False,
-            'furkated': [],
-            'honest': False,
-        }
+        return {'inference': None, 'exact': False, 'premises': [],
+                'validated': False, 'validate_exact': False,
+                'furkated': [], 'honest': False}
 
-    # Посылки = parents вывода (то, из чего собран)
-    premises = [graph.get(h) for h in inference.parents if graph.get(h)]
+    # Посылки — то, из чего собран вывод
+    premises = [graph.get(h) for h in _parents_of(graph, inference)]
+    premises = [p for p in premises if p is not None]
 
     # 2. Проверка
     validated, validate_exact = validate(graph, inference, premises)
 
-    # 3. Достройка от landing (первая посылка)
+    # 3. Достройка от якоря (первая посылка)
     landing = premises[0] if premises else None
     furkated = furkate(graph, landing) if landing else []
 
     # 4. Честность: вывод следует И достройка непуста
     honest = validated and len(furkated) > 0
 
-    return {
-        'inference': inference,
-        'exact': exact,
-        'premises': premises,
-        'validated': validated,
-        'validate_exact': validate_exact,
-        'furkated': furkated,
-        'honest': honest,
-    }    
+    return {'inference': inference, 'exact': exact,
+            'premises': premises, 'validated': validated,
+            'validate_exact': validate_exact, 'furkated': furkated,
+            'honest': honest}
+
 
 # ----------------------------------------------------------------------
 # validate_linguistic — проверка TEES-обмена
 # ----------------------------------------------------------------------
 
-def validate_linguistic(
-    word_a: str,
-    word_b: str,
-) -> bool:
+def validate_linguistic(word_a: str, word_b: str) -> bool:
     """
     Проверить: word_a и word_b — валидный TEES-обмен?
     Использует voice/linguistic.py (база обменов через хеши).
-
-    Возвращает: True, если обмен найден, иначе False.
     """
-    from voice.linguistic import validate_exchange
-    return validate_exchange(word_a, word_b)    
+    try:
+        from voice.linguistic import validate_exchange
+    except ModuleNotFoundError:
+        return False
+    return validate_exchange(word_a, word_b)
+
+
+if __name__ == "__main__":
+    from pathlib import Path
+    from voice.builder import build_field
+
+    text = Path("JOURNAL.md").read_text(encoding="utf-8", errors="ignore")
+    graph = build_field(text)
+
+    for q in ["вихрь", "TEES", "поле"]:
+        r = reason(q, graph)
+        print("=" * 50)
+        print("Вопрос:", q, "| exact:", r["exact"],
+              "| validated:", r["validated"],
+              "| validate_exact:", r["validate_exact"],
+              "| honest:", r["honest"])
+        print("  посылок:", len(r["premises"]))
+        for p in r["premises"][:4]:
+            h, role, content = _norm(p)
+            print(f"    [{role}] {content[:70]}")
+        print("  достройка:", len(r["furkated"]))
+        for f in r["furkated"][:4]:
+            h, role, content = _norm(f)
+            print(f"    [{role}] {content[:70]}")

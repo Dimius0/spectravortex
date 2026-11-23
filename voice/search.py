@@ -1,182 +1,209 @@
 # voice/search.py
 """
-Search — честный ответ через решалки.
-
-Схема:
-1. grover-поиск по content — точка высадки (O(N)).
-2. Много слов → пересечение related (общие ветки).
-3. Расширение: sentence > phrase > word — до focus_k кандидатов нужного слоя.
-4. Неоднозначность: если content встречается с разными role — все landing (уточни).
-5. exact = (len(answer) == 1) — честно.
+Search — честный десант: якорь в поле → ветви вверх по связям.
+search()          — плоский список (обратная совместимость, для logic.py).
+search_branches() — ветви: предложения якоря, сгруппированные по абзацам.
+Семантику не решает — отдаёт структуру. Семантику делает модель.
 """
 
 from __future__ import annotations
 
 from typing import List, Optional, Tuple
 
-from voice.graph import Graph
-from voice.mode import Mode
+# Приоритеты слоёв (импортируется в bridge)
+_LAYER_PRIORITY = {
+    "paragraph": 5, "section": 5, "document": 4,
+    "sentence": 3, "phrase": 2, "noun": 1, "word": 1, "syllable": 1,
+}
+
+# Служебные слова: не ведут десант
+_STOP = {
+    "что", "как", "где", "когда", "почему", "зачем", "кто",
+    "какой", "какая", "это", "и", "а", "но", "ли", "же",
+    "такое", "так", "вот", "этот", "эта", "эти", "тот", "та", "те",
+}
 
 
-_LAYER_PRIORITY = {"sentence": 3, "phrase": 2, "word": 1}
+def _norm(m):
+    """Mode/Node или кортеж → единая форма (hash, role, content)."""
+    if isinstance(m, (tuple, list)):
+        return str(m[0]), m[1], m[2]
+    return m.hash, m.role, m.content
 
 
-def _find_by_content(graph: Graph, content: str) -> List[Mode]:
-    content_lower = content.lower()
-    return [m for m in graph.modes.values() if m.content.lower() == content_lower]
+def _nodes_of(graph):
+    return getattr(graph, "nodes", None) or graph.modes
 
 
-def _related_set(graph: Graph, landing: Mode, focus_k: int) -> set:
-    """Множество hash related (BFS вверх), пока не наберём focus_k или кончатся связи."""
-    visited = {landing.hash}
-    frontier = [landing.hash]
-    related_hashes: set = set()
-    while frontier and len(related_hashes) < focus_k:
-        next_frontier = []
-        for h in frontier:
-            m = graph.get(h)
-            if m is None:
-                continue
-            for c_hash in graph.children(m):
-                if c_hash not in visited:
-                    visited.add(c_hash)
-                    related_hashes.add(c_hash)
-                    next_frontier.append(c_hash)
-        frontier = next_frontier
-    return related_hashes
+def _parents_of(graph, node) -> list:
+    fn = getattr(graph, "parents", None)
+    if not callable(fn):
+        return []
+    try:
+        hs = fn(node)
+    except Exception:
+        return []
+    out = []
+    for h in hs:
+        n = graph.get(h) if isinstance(h, str) else h
+        if n is not None:
+            out.append(n)
+    return out
 
 
-def _pick_focus(
-    graph: Graph,
-    landing: Mode,
-    common: set,
-    focus_k: int,
-) -> List[Mode]:
+def _find_by_content(graph, content: str) -> list:
+    """Точное совпадение содержимого узла."""
+    target = content.lower().strip()
+    return [n for n in _nodes_of(graph).values()
+            if n.content.lower() == target]
+
+
+def _landings(graph, word: str) -> list:
+    """Якорь слова: noun предпочтительнее, иначе любой ролью."""
+    hits = _find_by_content(graph, word)
+    if not hits:
+        return []
+    nouns = [h for h in hits if h.role in ("noun", "word")]
+    return nouns or hits
+
+
+def _ancestry(graph, node, max_up: int = 3) -> list:
+    """Всё, что выше узла: фразы → предложения → абзацы (BFS по родителям)."""
+    visited = {_norm(node)[0]}
+    frontier = [node]
+    ancestors = []
+    for _ in range(max_up):
+        nxt = []
+        for m in frontier:
+            for p in _parents_of(graph, m):
+                h = _norm(p)[0]
+                if h in visited:
+                    continue
+                visited.add(h)
+                nxt.append(p)
+                ancestors.append(p)
+        frontier = nxt
+    return ancestors
+
+
+def _context_of(graph, sentence):
+    """Абзац-контекст предложения (родитель ролью paragraph)."""
+    for p in _parents_of(graph, sentence):
+        if _norm(p)[1] == "paragraph":
+            return p
+    return None
+
+
+def _overlap(node, words) -> int:
+    """Сколько слов вопроса встречается в содержимом узла."""
+    c = str(_norm(node)[2]).lower()
+    return sum(1 for w in words if w in c)
+
+
+def _memory_fallback(question: str, limit: int):
+    try:
+        from voice.memory import search_memory
+        return search_memory(question, limit=limit) or None
+    except Exception:
+        return None
+
+
+def search_branches(question, graph, max_branches=3, per_branch=3,
+                    exclude_roles=None, max_up=3) -> list:
     """
-    Фокус: до focus_k кандидатов из максимального слоя (sentence > phrase > word).
-
-    Один BFS вверх. На каждом depth:
-    - новые related (не visited), фильтр по common;
-    - если слой кандидата выше текущего best_priority — сброс best;
-    - если равен — добавляем.
-    Стоп: len(best) >= focus_k или frontier пуст.
+    Ветви десанта: список dict(anchor, context, sentences, score).
+    Ветвь = группа предложений одного абзаца. Поле подсказывает порядок
+    (по совпадению контекста с вопросом), выбор остаётся за моделью.
     """
-    visited = {landing.hash}
-    frontier = [landing.hash]
-
-    best_priority = 0
-    best: List[Mode] = []
-
-    while frontier and len(best) < focus_k:
-        next_frontier = []
-        for h in frontier:
-            m = graph.get(h)
-            if m is None:
-                continue
-            for c_hash in graph.children(m):
-                if c_hash in visited:
-                    continue
-                visited.add(c_hash)
-                next_frontier.append(c_hash)
-
-                if c_hash not in common:
-                    continue
-                c = graph.get(c_hash)
-                if c is None:
-                    continue
-
-                p = _LAYER_PRIORITY.get(c.role, 0)
-                if p > best_priority:
-                    best_priority = p
-                    best = [c]
-                elif p == best_priority and p > 0:
-                    best.append(c)
-        frontier = next_frontier
-
-    return best[:focus_k]
-
-
-def search(
-    question: str,
-    graph: Graph,
-    focus_k: int = 3,
-    exclude_roles: Optional[List[str]] = None,
-) -> Tuple[Optional[List[Mode]], bool]:
     words = [w for w in question.lower().split() if w]
+    meaningful = [w for w in words if w not in _STOP]
+    if meaningful:
+        words = meaningful
     if not words:
-        return None, False
+        return []
 
     exclude = set(exclude_roles or [])
 
-    # 1. Landing для каждого слова
-    all_landings: List[List[Mode]] = []
+    landings_per_word = []
     for word in words:
-        landings = _find_by_content(graph, word)
+        ls = _landings(graph, word)
         if exclude:
-            landings = [m for m in landings if m.role not in exclude]
-        if not landings:
-            return None, False
-        landings.sort(key=lambda m: m.hash)
-        all_landings.append(landings)
+            ls = [m for m in ls if _norm(m)[1] not in exclude]
+        if not ls:
+            return []
+        ls.sort(key=lambda m: _norm(m)[0])
+        landings_per_word.append(ls)
 
-    # 2. Неоднозначность: одно слово, но разные role → все landing (уточни)
     if len(words) == 1:
-        roles = {m.role for m in all_landings[0]}
-        if len(roles) > 1:
-            return all_landings[0], False
+        anchor = landings_per_word[0][0]
+        sentences = [a for a in _ancestry(graph, anchor, max_up=max_up)
+                     if _norm(a)[1] == "sentence"]
+    else:
+        sentence_sets = []
+        for ls in landings_per_word:
+            s = set()
+            for landing in ls:
+                for a in _ancestry(graph, landing, max_up=max_up):
+                    if _norm(a)[1] == "sentence":
+                        s.add(_norm(a)[0])
+            sentence_sets.append(s)
+        common = set.intersection(*sentence_sets) if sentence_sets else set()
+        if not common:
+            return []
+        anchor = landings_per_word[0][0]
+        sentences = [graph.get(h) for h in sorted(common)
+                     if graph.get(h) is not None]
 
-    # 3. Related-множества (пересечение для многословных)
-    related_sets = [
-        _related_set(graph, landings[0], focus_k)
-        for landings in all_landings
-    ]
+    if not sentences:
+        return [{"anchor": anchor, "context": None,
+                 "sentences": [], "score": 0}]
 
-    common = set.intersection(*related_sets) if related_sets else set()
-    if not common:
-        # Fallback — память (conversations)
-        from voice.memory import search_memory
-        mem_results = search_memory(question, limit=focus_k)
-        if mem_results:
-            # Возвращаем как «моды» (псевдо)
-            return mem_results, False
+    # ветви = группы предложений по абзацу-контексту
+    groups = {}
+    for s in sentences:
+        ctx = _context_of(graph, s)
+        key = _norm(ctx)[0] if ctx is not None else "-"
+        groups.setdefault(key, {"context": ctx, "sentences": []})
+        groups[key]["sentences"].append(s)
+
+    branches = []
+    for g in groups.values():
+        g["sentences"].sort(key=lambda s: (-_overlap(s, words), _norm(s)[0]))
+        score = _overlap(g["context"], words) if g["context"] is not None else 0
+        branches.append({"anchor": anchor, "context": g["context"],
+                         "sentences": g["sentences"], "score": score})
+    branches.sort(key=lambda b: (-b["score"],
+                                 _norm(b["context"])[0] if b["context"] else ""))
+    for b in branches:
+        b["sentences"] = b["sentences"][:per_branch]
+    return branches[:max_branches]
+
+
+def search(question, graph, focus_k=3, exclude_roles=None):
+    """Плоский поиск для logic.py: якорь + предложения первой ветви."""
+    branches = search_branches(question, graph, max_branches=1,
+                               per_branch=focus_k, exclude_roles=exclude_roles)
+    if not branches:
+        mem = _memory_fallback(question, focus_k)
+        if mem:
+            return mem, False
         return None, False
+    b = branches[0]
+    answer = [b["anchor"]] + b["sentences"]
+    return answer, len(answer) == 1
 
-    # 4. Первый landing + фокус
-    first_landing = all_landings[0][0]
-    focus = _pick_focus(graph, first_landing, common, focus_k)
-
-    answer = [first_landing] + focus
-    exact = len(answer) == 1
-    return answer, exact
 
 # ----------------------------------------------------------------------
 # search_with_memory — граф + память (fallback)
 # ----------------------------------------------------------------------
 
-def search_with_memory(
-    question: str,
-    graph: Graph,
-    focus_k: int = 3,
-    use_memory: bool = True,
-) -> Tuple[Optional[List], bool, str]:
-    """
-    Поиск с памятью: сначала граф, потом память (если граф пуст).
-
-    Возвращает: (results, exact, source).
-    - source = "graph" — из графа (Mode).
-    - source = "memory" — из памяти (кортежи hash, role, content).
-    - source = "none" — ничего.
-    """
-    # 1. Граф
+def search_with_memory(question, graph, focus_k=3, use_memory=True):
+    """(results, exact, source): source = graph | memory | none."""
     answer, exact = search(question, graph, focus_k=focus_k)
     if answer is not None:
         return answer, exact, "graph"
-
-    # 2. Память (fallback)
     if use_memory:
-        from voice.memory import search_memory
-        mem_results = search_memory(question, limit=focus_k)
-        if mem_results:
-            return mem_results, False, "memory"
-
-    return None, False, "none"    
+        mem = _memory_fallback(question, focus_k)
+        if mem:
+            return mem, False, "memory"
+    return None, False, "none"

@@ -1,393 +1,170 @@
-# voice/builder.py
-"""
-Builder — сборка поля (графа мод) из текста.
+# voice/builder.py — строит поле из текста: слои paragraph → sentence →
+# phrase → word → syllable, с двусторонними связями и хешами узлов.
 
-Слои (7):
-    0.1  — буквы/символы
-    0.3  — слоги/морфемы
-    1.0  — слова
-    3.0  — словосочетания
-    10.0 — предложения
-    30.0 — абзацы
-    100.0 — весь текст
-
-Принципы:
-- Структура первична. Content — идентичность (входит в hash).
-- Связи между слоями — через parents (сразу, не потом).
-- Детерминизм: те же слова → те же хеши.
-- frozen (0.1, 0.3, 1.0) — не создают новые узлы без нужды.
-- growing (3.0, 10.0, 30.0, 100.0) — создают узлы.
-
-Без спектров. Без фаз. Без random. Без нормировки.
-"""
-
-from __future__ import annotations
-
+import hashlib
 import re
-from typing import Dict, List, Optional, Tuple
-
-from voice.graph import Graph
-from voice.mode import Mode
+from dataclasses import dataclass, field
 
 
-# ============================================================================
-# УТИЛИТЫ
-# ============================================================================
-
-def _split_chars(text: str) -> List[str]:
-    """Буквы/символы (без пробелов и знаков препинания)."""
-    return [ch for ch in text if ch.isalpha()]
+def _h(role: str, content: str) -> str:
+    """Детерминированный хеш узла: роль + содержимое."""
+    raw = f"{role}|{content}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
-def _split_syllables(text: str) -> List[str]:
-    """
-    Слоги/морфемы — эвристика: группы согласная+гласная.
-
-    Простая эвристика: слово «кот» → «кот» (один слог).
-    «молоко» → «мо», «ло», «ко».
-    """
-    vowels = "аеёиоуыэюя"
-    syllables = []
-    for word in re.findall(r"[а-яёa-z]+", text.lower()):
-        current = ""
-        for ch in word:
-            current += ch
-            if ch in vowels:
-                syllables.append(current)
-                current = ""
-        if current:
-            syllables.append(current)
-    return syllables
+@dataclass
+class Node:
+    hash: str
+    role: str
+    content: str
+    children: list = field(default_factory=list)
 
 
-def _split_words(text: str) -> List[str]:
-    """Слова (без цифр и знаков)."""
-    return re.findall(r"[а-яёa-z]+", text.lower())
+class Graph:
+    """Хеш-граф: узлы по хешам, связи в обе стороны."""
+
+    def __init__(self):
+        self.nodes = {}        # hash -> Node
+        self._children = {}    # hash -> set(hashes)
+        self._parents = {}     # hash -> set(hashes)
+
+    def add(self, role: str, content: str) -> Node:
+        content = " ".join(str(content).split())
+        h = _h(role, content)
+        node = self.nodes.get(h)
+        if node is None:
+            node = Node(h, role, content)
+            self.nodes[h] = node
+            self._children[h] = set()
+            self._parents[h] = set()
+        return node
+
+    def link(self, parent: Node, child: Node):
+        self._children[parent.hash].add(child.hash)
+        self._parents[child.hash].add(parent.hash)
+
+    @property
+    def modes(self):
+        """Псевдоним для совместимости со search.py: узлы по хешам."""
+        return self.nodes    
+
+    def get(self, h):
+        if isinstance(h, str):
+            return self.nodes.get(h)
+        return h  # уже Node
+
+    def children(self, node):
+        h = node.hash if hasattr(node, "hash") else str(node)
+        return sorted(self._children.get(h, ()))
+
+    def parents(self, node):
+        h = node.hash if hasattr(node, "hash") else str(node)
+        return sorted(self._parents.get(h, ()))
+
+    def __len__(self):
+        return len(self.nodes)
 
 
-def _split_phrases(text: str, group_size: int = 3) -> List[str]:
-    """Словосочетания (группы по group_size слов)."""
-    words = _split_words(text)
-    return [" ".join(words[i:i + group_size])
-            for i in range(0, len(words), group_size)
-            if len(words[i:i + group_size]) == group_size]
+_WORD_RE = re.compile(r"[а-яёa-zA-Z0-9]+")
+_SENT_SPLIT = re.compile(r"(?<=[.!?;…])\s+")
+_STOP = {
+    "и", "а", "но", "или", "же", "ли", "бы", "то", "это", "этот", "эта",
+    "эти", "тот", "та", "те", "что", "как", "где", "когда", "почему",
+    "зачем", "кто", "какой", "какая", "такое", "так", "вот", "в", "на",
+    "с", "по", "для", "из", "у", "о", "об", "не", "да",
+}
+_VOWELS = "аеёиоуыэюяaeiouy"
+
+# Приоритеты слоёв: выше роль — раньше в блоке (импортируется в bridge)
+_LAYER_PRIORITY = {
+    "paragraph": 5, "section": 4, "document": 4,
+    "sentence": 3, "phrase": 2, "noun": 1, "word": 1, "syllable": 1,
+}
 
 
-def _split_sentences(text: str) -> List[str]:
-    """Предложения (по .!?)."""
-    sentences = re.split(r"[.!?]+", text)
-    return [s.strip() for s in sentences if len(s.strip()) > 10]
-
-
-def _split_paragraphs(text: str) -> List[str]:
-    """Абзацы (по пустым строкам)."""
-    paragraphs = re.split(r"\n\s*\n", text)
-    return [p.strip() for p in paragraphs if len(p.strip()) > 50]
-
-
-def _guess_role(word: str) -> str:
-    """
-    Эвристика роли слова.
-
-    Не «семантика». А — структура:
-    - глагол: заканчивается на -ть, -т, -л, -ет, -ит, -ют, -ят, -ат
-    - прилагательное: -ый, -ий, -ой, -ая, -яя, -ое, -ее, -ые, -ие
-    - предлог: короткое (1-3 буквы), в known_routers
-    - иначе — существительное
-    """
+def _syllables(word: str) -> list:
+    """Грубая разбивка на слоги: по гласным; короткие слова — целиком."""
     w = word.lower()
-
-    # Предлоги/связки
-    routers = {
-        "в", "во", "на", "с", "со", "к", "ко", "по", "из", "от", "для",
-        "без", "над", "под", "об", "обо", "при", "за", "до", "через",
-        "между", "перед", "о", "у", "около", "вокруг", "после", "про",
-        "ради", "сквозь", "вдоль",
-    }
-    if w in routers:
-        return "router"
-
-    # Глаголы
-    if w.endswith(("ть", "ться", "ти", "чь")):
-        return "verb"
-    if re.search(r"(л|ла|ло|ли|лся|лась|лось|лись)$", w):
-        return "verb"
-    if re.search(r"(ет|ёт|ит|ют|ут|ят|ат|ешь|ёшь|ишь)$", w):
-        return "verb"
-
-    # Прилагательные
-    if w.endswith(("ый", "ий", "ой", "ая", "яя", "ое", "ее", "ые", "ие")):
-        return "adjective"
-
-    # Существительное
-    return "noun"
+    if len(w) <= 6:
+        return [w]
+    chunks, cur = [], ""
+    for ch in w:
+        cur += ch
+        if ch in _VOWELS and len(cur) >= 2:
+            chunks.append(cur)
+            cur = ""
+    if cur:
+        if chunks:
+            chunks[-1] += cur
+        else:
+            chunks.append(cur)
+    return chunks
 
 
-# ============================================================================
-# СЛОИ
-# ============================================================================
+def build_field(text: str) -> Graph:
+    """Текст → многослойное поле с обратными связями."""
+    g = Graph()
 
-def _layer_chars(text: str, graph: Graph) -> List[Mode]:
-    """
-    Слой 0.1 — буквы.
+    paragraphs = [p.strip() for p in re.split(r"\n\s*\n", text) if p.strip()]
 
-    frozen: не создают новые узлы без нужды.
-    Но каждая буква — своя мода (content разный → hash разный).
-    """
-    chars = _split_chars(text)
-    modes = []
-    for ch in chars:
-        mode = graph.add(Mode(
-            hash="",
-            parents=[],
-            role="letter",
-            content=ch.lower(),
-        ))
-        modes.append(mode)
-    return modes
+    for para in paragraphs:
+        pnode = g.add("paragraph", para)
 
+        sentences = [s.strip() for s in _SENT_SPLIT.split(para) if s.strip()]
+        for sent in sentences:
+            # срезаем markdown-шум из начала предложения
+            clean = sent.lstrip("#*->` ").strip()
+            if not clean:
+                continue
+            snode = g.add("sentence", clean)
+            g.link(pnode, snode)
 
-def _layer_syllables(
-    text: str,
-    graph: Graph,
-    char_modes: List[Mode],
-) -> List[Mode]:
-    """
-    Слой 0.3 — слоги.
+            words = [w.lower() for w in _WORD_RE.findall(clean)]
+            content = [w for w in words if len(w) >= 3 and w not in _STOP]
 
-    parents = буквы (по content).
-    frozen: не создают новые узлы без нужды.
-    """
-    # Индекс букв по content
-    char_by_content: Dict[str, Mode] = {m.content: m for m in char_modes}
+            # фразы: окно из 3 слов вокруг каждого содержательного слова
+            for w in content:
+                idx = words.index(w)
+                lo, hi = max(0, idx - 1), min(len(words), idx + 2)
+                phrase = " ".join(words[lo:hi])
+                ph = g.add("phrase", phrase)
+                g.link(snode, ph)
 
-    syllables = _split_syllables(text)
-    modes = []
-    for syl in syllables:
-        # parents — буквы этого слога
-        parent_hashes = []
-        for ch in syl:
-            if ch in char_by_content:
-                parent_hashes.append(char_by_content[ch].hash)
-        mode = graph.add(Mode(
-            hash="",
-            parents=parent_hashes,
-            role="syllable",
-            content=syl,
-        ))
-        modes.append(mode)
-    return modes
+                # слова
+                wn = g.add("noun", w)
+                g.link(ph, wn)
+
+                # слоги
+                for syl in _syllables(w):
+                    sn = g.add("syllable", syl)
+                    g.link(wn, sn)
+
+    return g
 
 
-def _layer_words(text, graph, syllable_modes):
-    """Слой 1.0 — слова. parents = слоги (по подстрокам)."""
-    syl_by_content = {m.content: m for m in syllable_modes}
-    words = _split_words(text)
-    modes = []
-    for word in words:
-        parent_hashes = []
-        seen = set()
-        for i in range(len(word)):
-            for j in range(i + 2, min(i + 5, len(word) + 1)):
-                sub = word[i:j]
-                if sub in syl_by_content and sub not in seen:
-                    seen.add(sub)
-                    parent_hashes.append(syl_by_content[sub].hash)
-        if not parent_hashes:
-            continue
-        mode = graph.add(Mode(
-            hash="", parents=parent_hashes,
-            role=_guess_role(word), content=word,
-        ))
-        modes.append(mode)
-    return modes
+if __name__ == "__main__":
+    import time
+    from pathlib import Path
 
+    text = Path("JOURNAL.md").read_text(encoding="utf-8", errors="ignore")
 
+    t0 = time.time()
+    g = build_field(text)
+    dt = time.time() - t0
+    print(f"построение поля: {dt:.1f} сек")
+    print(f"узлов: {len(g)}")
 
-def _layer_phrases(text, graph, word_modes):
-    """Слой 3.0 — словосочетания. parents = слова (по подстрокам)."""
-    word_by_content = {m.content: m for m in word_modes}
-    phrases = _split_phrases(text)
-    modes = []
-    for phrase in phrases:
-        parent_hashes = []
-        seen = set()
-        for w in phrase.split():
-            if w in word_by_content and w not in seen:
-                seen.add(w)
-                parent_hashes.append(word_by_content[w].hash)
-        if not parent_hashes:
-            continue
-        mode = graph.add(Mode(
-            hash="", parents=parent_hashes,
-            role="phrase", content=phrase,
-        ))
-        modes.append(mode)
-    return modes
-
-
-def _layer_sentences(text, graph, phrase_modes, word_modes):
-    """Слой 10.0 — предложения. parents = фразы + слова (индекс по 1-му слову)."""
-    word_by_content = {m.content: m for m in word_modes}
-
-    # Индекс: первое слово фразы → список фраз
-    phrase_by_first: Dict[str, List[Mode]] = {}
-    for m in phrase_modes:
-        parts = m.content.split()
-        if parts:
-            phrase_by_first.setdefault(parts[0], []).append(m)
-
-    sentences = _split_sentences(text)
-    modes = []
-    for sentence in sentences:
-        parent_hashes = []
-        seen = set()
-        sentence_lower = sentence.lower()
-
-        # Фразы: только те, чьё первое слово есть в предложении
-        for w in sentence_lower.split():
-            w_clean = w.strip(".,!?;:")
-            for mode in phrase_by_first.get(w_clean, []):
-                if mode.content in sentence_lower and mode.hash not in seen:
-                    seen.add(mode.hash)
-                    parent_hashes.append(mode.hash)
-
-        # Если фраз нет — слова
-        if not parent_hashes:
-            for w in sentence_lower.split():
-                w_clean = w.strip(".,!?;:")
-                if w_clean in word_by_content and word_by_content[w_clean].hash not in seen:
-                    seen.add(word_by_content[w_clean].hash)
-                    parent_hashes.append(word_by_content[w_clean].hash)
-
-        if not parent_hashes:
-            continue
-        mode = graph.add(Mode(
-            hash="", parents=parent_hashes,
-            role="sentence", content=sentence,
-        ))
-        modes.append(mode)
-    return modes
-
-
-def _layer_paragraphs(text, graph, sentence_modes):
-    """Слой 30.0 — абзацы. parents = предложения (индекс по 1-му слову)."""
-    # Индекс: первое слово предложения → список предложений
-    sentence_by_first: Dict[str, List[Mode]] = {}
-    for m in sentence_modes:
-        parts = m.content.split()
-        if parts:
-            first = parts[0].lower().strip(".,!?;:")
-            sentence_by_first.setdefault(first, []).append(m)
-
-    paragraphs = _split_paragraphs(text)
-    modes = []
-    for paragraph in paragraphs:
-        parent_hashes = []
-        seen = set()
-        paragraph_lower = paragraph.lower()
-        for w in paragraph_lower.split():
-            w_clean = w.strip(".,!?;:")
-            for mode in sentence_by_first.get(w_clean, []):
-                if mode.content in paragraph and mode.hash not in seen:
-                    seen.add(mode.hash)
-                    parent_hashes.append(mode.hash)
-        if not parent_hashes:
-            continue
-        mode = graph.add(Mode(
-            hash="", parents=parent_hashes,
-            role="paragraph", content=paragraph,
-        ))
-        modes.append(mode)
-    return modes
-
-
-def _layer_text(
-    text: str,
-    graph: Graph,
-    paragraph_modes: List[Mode],
-) -> Optional[Mode]:
-    """
-    Слой 100.0 — весь текст.
-
-    parents = абзацы (по content).
-    growing: создаёт узел (один).
-    """
-    if not paragraph_modes:
-        return None
-    parent_hashes = [m.hash for m in paragraph_modes]
-    mode = graph.add(Mode(
-        hash="",
-        parents=parent_hashes,
-        role="text",
-        content=text,
-    ))
-    return mode
-
-
-# ============================================================================
-# ГЛАВНАЯ ФУНКЦИЯ
-# ============================================================================
-
-def build_field(
-    text: str,
-    graph: Optional[Graph] = None,
-    layers: Optional[List[str]] = None,
-) -> Graph:
-    """
-    Собрать поле (граф мод) из текста.
-
-    Параметры:
-        text — исходный текст.
-        graph — существующий граф.
-        layers — список слоёв. None = все 7.
-                 ["syllable", "word", "phrase", "sentence"] = только 4.
-
-    Возвращает: Graph (поле).
-    """
-    if graph is None:
-        graph = Graph()
-
-    # Все слои по умолчанию
-    if layers is None:
-        layers = ["char", "syllable", "word", "phrase",
-                  "sentence", "paragraph", "text"]
-
-    # Слой 0.1 — буквы
-    char_modes = _layer_chars(text, graph) if "char" in layers else []
-
-    # Слой 0.3 — слоги
-    syllable_modes = (
-        _layer_syllables(text, graph, char_modes)
-        if "syllable" in layers else []
-    )
-
-    # Слой 1.0 — слова
-    word_modes = (
-        _layer_words(text, graph, syllable_modes)
-        if "word" in layers and syllable_modes else []
-    )
-
-    # Слой 3.0 — словосочетания
-    phrase_modes = (
-        _layer_phrases(text, graph, word_modes)
-        if "phrase" in layers and word_modes else []
-    )
-
-    # Слой 10.0 — предложения
-    sentence_modes = (
-        _layer_sentences(text, graph, phrase_modes, word_modes)
-        if "sentence" in layers and (phrase_modes or word_modes) else []
-    )
-
-    # Слой 30.0 — абзацы
-    paragraph_modes = (
-        _layer_paragraphs(text, graph, sentence_modes)
-        if "paragraph" in layers and sentence_modes else []
-    )
-
-    # Слой 100.0 — весь текст
-    if "text" in layers and paragraph_modes:
-        _layer_text(text, graph, paragraph_modes)
-
-    return graph
+    # диагностика связей: родители и дети предложения с «вихрем»
+    sample = g.add("noun", "вихрь")
+    node = g.get(sample.hash)
+    kids = g.children(node)
+    print(f"у узла «вихрь» детей: {len(kids)}")
+    for h in kids[:5]:
+        n = g.get(h)
+        print(f"  [{n.role}] {n.content[:60]}")
+    # и главное — родители:
+    ps = g.parents(node)
+    print(f"у узла «вихрь» родителей: {len(ps)}")
+    for h in ps[:5]:
+        n = g.get(h)
+        print(f"  [{n.role}] {n.content[:60]}")
