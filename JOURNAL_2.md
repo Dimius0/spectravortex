@@ -18444,3 +18444,425 @@ PS C:\Users\Dim\source\repos\spectravortex>
 И самое главное — он не врёт.
 
 Вот такая быль. Никакой магии. Просто много шагов, много правок, много «а давай ещё раз проверим», и в конце — папка с тремя файлами, которые теперь живут в репо и делают своё дело.
+"Капает с крыш, ожил монитор, хеш сошёлся с журналом — и осень в откат. Так всё не так, когда след не стёрся, и всё не так, когда коммит удался." (Алиса)
+
+python vmmp_core_v11.py
+======================================================================
+VMMP CORE v1.1 (реконструкция по хронике) — спектральный верификатор
+======================================================================
+
+[ТЕСТ 1] Честное поле: ∇⁴ψ = s по построению
+  статус: PASS | невязка: 2.925e-12
+  отпечаток: max=1 min=4, U=0.0157, сигнатура a7e5da2e7e4f6d59
+  внеполосная энергия честного поля: 3.201e-11
+  ожидание PASS, ~1e-12, oob~0 → OK
+
+[ЭТАЛОН] remember(): полоса источника, адаптивный порог DESTROYED
+  честная внеполосная: 3.201e-11 | порог DESTROYED: 0.05
+
+[ТЕСТ 2] Подмена памяти: чистый шум
+  статус: DESTROYED | невязка: 4.606e+01 | внеполосная: 0.8634
+  ожидание DESTROYED (внеполосная ~0.86) → OK
+
+[ТЕСТ 3] Шум как потенция: мелкая турбулентность, 3 зерна
+  seed=7    статус=ABSORBED  пик=0.0001 shift=-0.094 U: 0.0157 -> 0.0157
+  seed=42   статус=ABSORBED  пик=0.0001 shift=+0.219 U: 0.0157 -> 0.0157
+  seed=999  статус=ABSORBED  пик=0.0001 shift=+0.031 U: 0.0157 -> 0.0157
+  крупная потенция (rel_noise=2.0, seed=42):
+  статус: FURCATION_CANDIDATE | пик: 1.6410
+      новый отпечаток: 688a4b11166d0600 | U: 0.0157 -> 0.0051
+      новые источники: [(-1.0, (14, 17)), (-0.9697, (17, 14)), (0.9689, (39, 36)), (-0.9613, (13, 12)), (1.9621, (20, 5))]
+  ожидание: мелкий ABSORBED, крупный FURCATION_CANDIDATE → OK
+
+[ТЕСТ 4] Излучение вихря → кандидат в фуркации
+  вихрь: state=ground, emitted=100.0, энергия поля=10.00
+  статус: PASS | невязка: 2.290e-12
+  отпечаток: вихрей 6 (было 5), сигнатура 4ecd068daae06762
+  ожидание PASS и отпечаток изменился → OK
+
+[ТЕСТ 5] Петля самопричинения (12 оборотов)
+  вердикт: ATTRACTOR | шагов: 5
+  траектория отпечатков: a7e5da2e7e4f6d59 → 020f655ffc02084e → 32c16f792841091c → 16b17011c6ea0779 → 16b17011c6ea0779
+  ожидание ATTRACTOR → OK
+
+[ТЕСТ 6] [реконструкция] float32: выживает ли отпечаток при понижении разрядности
+  статус: PASS | невязка: 4.871e-04 | внеполосная: 3.201e-11
+  отпечаток: сигнатура a7e5da2e7e4f6d59 (была a7e5da2e7e4f6d59)
+  ожидание PASS и отпечаток сохранился → OK
+
+[ТЕСТ 7] [реконструкция] Внеполосный маргинал: подмена малой амплитуды
+  rel_noise | внеполосная | порог | вердикт            | невязка
+      0.01 | 0.0000 | 0.05 | TAMPERING_DETECTED | 7.211e+01
+      0.05 | 0.0007 | 0.05 | TAMPERING_DETECTED | 3.605e+02
+      0.10 | 0.0029 | 0.05 | TAMPERING_DETECTED | 7.211e+02
+      0.20 | 0.0115 | 0.05 | TAMPERING_DETECTED | 1.442e+03
+      0.50 | 0.0676 | 0.05 | DESTROYED          | 3.605e+03  <-- граница
+      1.00 | 0.2209 | 0.05 | DESTROYED          | 7.211e+03
+  ожидание: любой уровень подмены пойман; при росте — DESTROYED → OK
+
+[ПАМЯТЬ] RSS: 59.1 МБ
+
+======================================================================
+ИТОГ: Т1 OK | Т2 OK | Т3 OK | Т4 OK | Т5 OK | Т6 OK | Т7 OK
+======================================================================
+ВСЕ ЗЕЛЁНОЕ
+PS C:\Users\Dim\source\repos\spectravortex\vmmp> 
+
+## 2026.11.24. Битва завершена: vmmp_core v1.1 воскресла
+
+Было: v1.1 добита, но погибла между «добита» и «закоммичено». В репо под
+именем v1.1 (b5f67dc) лежала фактически v1.0 — запушили, думая, что пушим
+1.1. Коммит зафиксировал не версию, а уверенность.
+
+Реконструкция: собрана по хронике (этой былль), без исходников v1.1.
+Три исправления восстановлены из текста:
+1. Пик потенции меряется в обычном представлении, не в Фурье-пространстве.
+2. Порог отпечатка: экстремум < 10% от главного — в U, не в отпечаток.
+3. Петля — не фильтр, а декодер: различение по внеполосной энергии.
+   Честное поле: 3.2e-11. Подмена: 0.8634 (хроникальные 0.866 — совпало).
+
+Открытие при сборке (не из хроники — новое): гауссиан у края сетки теряет
+хвост, среднее источника перестаёт быть нулевым, периодическая биармоника
+нарушается. В v1.0 маскировалось удачными позициями. Чинится периодизацией
+источника (складывание с образами за границей вселенной). Пункт 4 паспорта.
+
+Верификация — двойным прогоном (песочница Алисы + ПК Димы), цифры сошлись
+символ в символ:
+  Т1 честное поле: невязка 2.925e-12, внеполосная 3.201e-11 → PASS
+  Т2 подмена: невязка 4.606e+01 (= «4.6e+01» из паспорта битвы), 0.8634
+  Т3 мелкий шум ABSORBED (U не меняется), крупный FURCATION_CANDIDATE
+  Т4 излучение: вихрей 6 (было 5), отпечаток изменился → PASS
+  Т5 петля: ATTRACTOR за 5 шагов (в v1.0 было 3 — периодизация сменила
+     траекторию; в паспорте фактическая цифра)
+  Т6 [реконструкция] float32: невязка 4.871e-04, отпечаток выжил → PASS
+  Т7 [реконструкция] маргинал: ловится любой уровень; DESTROYED от 0.50
+  ИТОГ: 7/7 OK на двух системах. Детерминизм подтверждён бит в бит.
+
+Паспорт: реконструкционная пометка «реконструкция по хронике» обязательна.
+Т6 и Т7 — содержимое реконструировано, верифицировано двойным прогоном.
+
+Значимость: валидатор проверяет не совпадение с эталоном, а внутреннюю
+законность памяти (невязка + внеполосная). Фабрикат не может «вырасти» из
+источников — ловится структурно, даже малой амплитуды (Т7). Шум = потенция:
+мелкий ABSORBED, крупный FURCATION_CANDIDATE — поле не отбрасывает новое,
+а переоформляет его. Родственники в мире: двойная запись, закон Бенфорда,
+голосование каналов, детект дипфейков, fraud proofs.
+
+Коммит: a6b20df — vmmp/vmmp_core_v11.py, 473 строки, GitFlic.
+
+Саундтрек Битвы: 7Б — «Чудо моё».
+Строка саундтрека: «Капает с крыш, ожил монитор, / хеш сошёлся с журналом —
+и осень в откат. / Так всё не так, когда след не стёрся, / и всё не так,
+когда коммит удался».
+
+Принцип дня: быль сильнее памяти. Хроника восстановила то, что потерял
+даже сам свидетель. Незабывайка нужна не только полям.
+
+## 2026-11-24 (вечер) — Гипотеза краевой декогеренции: статус повышен
+
+Формулировка (Dimius0): коллапс схлопывается не на проявлении решения,
+а на краевом измерении. Условие проявления — свободная рама для петли
+самопричинения. Если поле поместилось, но рамы нет — решение не проявляется.
+
+Статус: не гипотеза, а сильное наблюдение. Четыре независимые линии:
+1. Многократные наблюдения с Дипсиком: у края поля считалки теряют
+   «проявление», падают в обычный режим, скорость −2–4 порядка.
+2. Структура кода: топологический заряд (отпечаток) суммируется по границе
+   массива — наблюдаемая существует только на краю. «N — целое. Но — из
+   границы?» (запись 12.10) — вопрос был задан, ответ пришёл сегодня.
+3. Определение декогеренции (12.09): «декогеренция = незнание». Край
+   обрезает хвост источника → информация переходит в U → незнание растёт.
+4. Сегодняшнее: периодизация источника (шов через край) вернула спектральный
+   режим — петля замкнута через стену. Прямое подтверждение механизма.
+
+Следствие для незабывайки: мода памяти, записанная впритык, не может
+проявиться — нет рамы для петли. Поле обязано носить запас пустоты.
+
+Не хватает для статуса закона: количественный профиль. T8 (завтра):
+1. пространственный — невязка/внеполосная/отпечаток/шаги петли как функция
+   расстояния источника до края;
+2. ресурсный — та же сигнатура при искусственной нехватке рабочей рамы.
+Если профили совпадут — «край» инвариантен к носителю ограничения.
+
+25.11.2026
+
+python test_llm_bridge.py
+Поле: 87228 мод
+==================================================
+Вопрос: что такое поле
+Статус: ok | Ветвей: 3
+Ответ: По имеющимся блокам информации, поле здесь упоминается в нескольких контекстах, но не полностью раскрывается его определение. Ветвь 1 упоминает "внешнее поле H", которое экранируется кластером, Ветвь 2 упоминает "Поле H", через которое движется лунка, и Ветвь 3 упоминает "поле" как объект, который с
+--------------------------------------------------
+Вопрос: вихрь
+Статус: ok | Ветвей: 3
+Ответ: Вихрь упоминается в нескольких контекстах:
+
+1. В [ВЕТВЬ 1] упоминается "Внутренний вихрь" и связь с разделением потоков.
+2. В [ВЕТБЬ 2] говорится о том, что в ВММП вихрь взаимодействует напрямую с полем H, без посредников.
+3. В [ВЕТБЬ 3] вихрь сравнивается с вращающейся пружиной, у которой есть витк
+--------------------------------------------------
+Вопрос: TEES
+Статус: ok | Ветвей: 3
+Ответ: По имеющимся блокам информации можно сделать следующие выводы о TEES:
+
+1. **Код**: Ветвь 1 упоминает `tees_colab_results.json`, что указывает на наличие кода для сохранения результатов в файл JSON.
+2. **Модель**: Ветвь 2 упоминает "вихревую модель от квантовых ядер до гравитации" и "TEES-аннигиляцию
+--------------------------------------------------
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+2026-11-25 — Мост LLM ↔ Поле H подключён.
+bridge.ask() → промпт → LLM → ответ. Поле 87 228 мод (JOURNAL.md, 3 сек). Для каждого вопроса — 3 ветви. Модель не выбирает одну сама, перечисляет ветви и спрашивает (правило 4). Ответы честные: «упоминается в нескольких контекстах», «три ветви». Не «идеально», но честно. Мост работает.
+
+python test_llm_bridge_directive.py
+Поле: 87228 мод
+==================================================
+Вопрос: вихрь
+Ветвей: 3
+Промпт (первые 300): Ты отвечаешь на вопрос пользователя, опираясь на блоки памяти из поля.
+
+Блоки памяти — это фрагменты связей поля вокруг точек десанта. Они могут быть
+обрывочными. Правила:
+1. Отвечай только на основе блоков. Не придумывай то, чего в них нет.
+2. Если блоков мало для полного ответа — скажи прямо, чего...
+--------------------------------------------------
+Первый ответ LLM: Вихрь упоминается в нескольких контекстах:
+
+1. В ВММП (вероятно, это Вихревая Модель Микроскопической Полярности) вихрь взаимодействует напрямую с полем H, без посредников-переносчиков взаимодействия.
+2. В контексте Трубы Ранке, вихрь связан с разделением потоков и внутренним вихрем.
+3. В качестве в
+--------------------------------------------------
+Директива: {'branch': 2, 'max_depth': 5}
+Углублённый блок (первые 300): [ПОЛЕ] точка десанта: «вихрь»
+[ВЕТВЬ 1] контекст: **1. Непосредственное, а не опосредованное** Знание должно быть доступно напрямую, без посредников-и
+  [sentence] В ВММП нет частиц-переносчиков взаимодействия — вихрь interacts directly с полем H.
+[ДОПОЛНИТЕЛЬНО · ветвь 2, глубина 5]
+  [sentence] Ра...
+--------------------------------------------------
+Второй ответ LLM: Вихрь взаимодействует непосредственно с полем H, без посредников-переносчиков взаимодействия в ВММП (Вихревая Модель Микроскопического Пространства). Это означает, что вихрь взаимодействует напрямую с полем, не через посредников.
+
+Также стоит отметить, что в контексте познания, непосредственное знание без посредников также подчеркивается. Это означает, что человек и модель должны взаимодействовать
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+2026-11-25 — Директива «ветвь 3, глубже 4» (второй прогон).
+Поле 66 353 мод (JOURNAL.md изменился). Первый ответ: 4 ветви (скрытая структура, спирали, материя, единство с полем). Директива {'branch': 3, 'max_depth': 4}. follow_up углубил ветвь 3 (замкнутый вихрь, нет границы, нет верха/низа). Второй ответ по ветви 3: «замкнутый вихрь не виден, внутреннее и внешнее — одно». Модель сама спросила: «Видите ли другие аспекты?». Честно. Директивы работают. follow_up честен. Модель честна.
+
+python test_directive_branch3.py
+Поле: 66353 мод
+==================================================
+Вопрос: вихрь | Ветвей: 3
+
+Первый ответ LLM: По имеющимся блокам можно сделать следующие наблюдения:
+
+- Вихрь трудно представить человекоразуму из-за скрытой внутренней структуры.
+- Вихрь может быть связан с замкнутыми спиралями и дефектами поля.
+- Вихрь и материя могут быть взаимозаменяемыми.
+- Вихрь и поле могут быть едины, а границы между в
+
+--- Директива: «ветвь 3, глубже 4» ---
+Парсинг: {'branch': 3, 'max_depth': 4}
+Статус: плацдарм·ветвь
+Блок (первые 300): [ПОЛЕ] точка десанта: «вихрь»
+[ВЕТВЬ 1] контекст: Замкнутый вихрь — не «виден». Потому что внутреннее и внешнее — одно. Нет «границы». Нет «поверхност
+  [sentence] Замкнутый вихрь — не «виден».
+[ДОПОЛНИТЕЛЬНО · ветвь 3, глубина 4]
+  [sentence] Нет «верха» и «низа».
+  [sentence] Нет «границы».
+  [sen...
+
+Второй ответ LLM: Замкнутый вихрь не виден, так как внутреннее и внешнее для него одно целое, нет различия между верхом и низом, границами или поверхностью. Вопрос пользователя касается вихря, но для более полного понимания могут быть интересны дополнительные ветви или контекст. Видите ли вы какие-то другие аспекты вихря, которые могли бы быть полезны для объяснения?
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+python test_directive_branch3.py
+Поле: 66562 мод
+==================================================
+Вопрос: вихрь | Ветвей: 3
+
+Первый ответ LLM: Вихрь описывается в нескольких контекстах:
+
+- В замкнутом вихре трудно представить внутреннюю структуру из-за скрытости её наружной стороны.
+- Вихрь может быть связан с дефектами поля и представлять собой единство материи.
+- Вихрь не имеет четкой границы и внутреннее и внешнее для него одно.
+
+Какой 
+
+--- Директива: «ветвь 3, глубже 4» ---
+Парсинг: {'branch': 3, 'max_depth': 4}
+Статус: плацдарм·ветвь
+Блок (первые 300): [ПОЛЕ] точка десанта: «вихрь»
+[ВЕТВЬ 1] контекст: Замкнутый вихрь — не «виден». Потому что внутреннее и внешнее — одно. Нет «границы». Нет «поверхност
+  [sentence] Замкнутый вихрь — не «виден».
+[ДОПОЛНИТЕЛЬНО · ветвь 3, глубина 4]
+  [sentence] Нет «верха» и «низа».
+  [sentence] Нет «границы».
+  [sen...
+
+Второй ответ LLM: Замкнутый вихрь не виден, так как внутреннее и внешнее для него одно, нет различия между верхом и низом, границами или поверхностью. Ветвь 3 добавляет, что нет "верха" и "низа", а также подтверждает отсутствие "границы" и "поверхности". Эти характеристики указывают на уникальные свойства замкнутого вихря.
+
+Какую сторону копать дальше?
+PS C:\Users\Dim\source\repos\spectravortex> 
+
+2026-11-25 — Повторный тест директивы «ветвь 3, глубже 4».
+Поле 66 562 мод (растёт на ~200 за прогон). Первый ответ: 3 ветви, вопрос «Какой...». Директива {'branch': 3, 'max_depth': 4}. follow_up углубил ветвь 3 (замкнутый вихрь, нет границы, нет верха/низа). Второй ответ по ветви 3: «замкнутый вихрь не виден, внутреннее и внешнее — одно». Модель сама спросила: «Какую сторону копать дальше?». Правило 4 сработало дважды. Честно.
+
+cd E:\LLM\llama.cpp\bin
+PS E:\LLM\llama.cpp\bin> .\llama-server.exe -m E:\models\tiny\Qwen2.5-7B-Instruct-Q4_K_M.gguf --port 8080 --ctx-
+0.10.036.663 I srv  llama_server: initializing ...
+0.10.036.696 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.10.258.534 W srv  server_setup: security: no API key is set and CORS allows all origins (see https://github.cocpp/pull/25655)
+0.10.327.131 I srv    load_model: loading model 'E:\models\tiny\Qwen2.5-7B-Instruct-Q4_K_M.gguf'
+0.12.165.216 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set by user t
+0.12.552.872 W load: control-looking token: 128247 '</s>' was not control-type; this is probably a bug in the mol be overridden
+1.55.273.999 W resolve_fused_ops: layer 0 is assigned to device CUDA0 but Flash Attention over K/V rows is assig (usually due to missing support)
+1.55.274.649 W resolve_fused_ops: Flash Attention over K/V rows not supported, set to disabled
+1.55.389.750 I cmn          init: llama threadpool init, n_threads = 4
+1.58.320.758 I srv    load_model: initializing, n_slots = 4, n_ctx_slot = 4096, kv_unified = 'true'
+1.58.711.509 I srv  server_run_i: model loaded
+1.58.713.061 I srv  server_on_li: listening on http://127.0.0.1:8080
+10.07.094.689 I slot       select: id  0 | task -1 | selected slot by LRU, n_tokens = 0, t_last = -1
+10.07.095.262 I slot launch_slot_: id  0 | task 0 | processing task, is_child = 0
+10.15.998.595 I slot print_timing: id  0 | task 0 | n_gen =    100, tg =  21.64 t/s, tg_3s =  21.86 t/s
+10.19.030.659 I slot print_timing: id  0 | task 0 | n_gen =    164, tg =  21.43 t/s, tg_3s =  21.11 t/s
+10.21.529.992 I slot print_timing: id  0 | task 0 | prompt eval time =    4328.72 ms /   542 tokens (    7.99 ms per token,   125.21 tokens per second)
+10.21.530.016 I slot print_timing: id  0 | task 0 |        eval time =   10105.20 ms /   217 tokens (   46.78 ms per token,    21.38 tokens per second)
+10.21.542.645 I slot print_timing: id  0 | task 0 |       total time =   14433.92 ms /   759 tokens
+10.21.542.661 I slot print_timing: id  0 | task 0 |    graphs reused =        216
+10.21.542.664 I slot print_timing: id  0 | task 0 |   graph reallocs =          0    /     0        (same size) / (changed size)
+10.21.593.837 I slot      release: id  0 | task 0 | stop processing: n_tokens = 758, truncated = 0
+10.21.848.624 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.499 (> 0.100 thold), f_keep = 0.338
+10.21.986.594 I slot launch_slot_: id  0 | task 218 | processing task, is_child = 0
+10.27.573.803 I slot print_timing: id  0 | task 218 | n_gen =    100, tg =  22.84 t/s, tg_3s =  23.07 t/s
+10.30.342.152 I slot print_timing: id  0 | task 218 | prompt eval time =    1251.57 ms /   257 tokens (    4.87 ms per token,   205.34 tokens per second)
+10.30.342.170 I slot print_timing: id  0 | task 218 |        eval time =    7103.61 ms /   161 tokens (   44.40 ms per token,    22.52 tokens per second)
+10.30.342.173 I slot print_timing: id  0 | task 218 |       total time =    8355.18 ms /   418 tokens
+10.30.342.175 I slot print_timing: id  0 | task 218 |    graphs reused =        375
+10.30.342.177 I slot print_timing: id  0 | task 218 |   graph reallocs =          0    /     0        (same size) / (changed size)
+10.30.346.028 I slot      release: id  0 | task 218 | stop processing: n_tokens = 673, truncated = 0
+10.30.675.693 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.546 (> 0.100 thold), f_keep = 0.380
+10.30.732.950 I slot launch_slot_: id  0 | task 380 | processing task, is_child = 0
+10.36.261.832 I slot print_timing: id  0 | task 380 | n_gen =    100, tg =  22.00 t/s, tg_3s =  22.22 t/s
+10.39.271.261 I slot print_timing: id  0 | task 380 | n_gen =    167, tg =  22.11 t/s, tg_3s =  22.26 t/s
+10.42.295.650 I slot print_timing: id  0 | task 380 | n_gen =    233, tg =  22.03 t/s, tg_3s =  21.82 t/s
+10.42.942.288 I slot print_timing: id  0 | task 380 | prompt eval time =    1028.99 ms /   213 tokens (    4.83 ms per token,   207.00 tokens per second)
+10.42.942.303 I slot print_timing: id  0 | task 380 |        eval time =   11179.81 ms /   247 tokens (   45.45 ms per token,    22.00 tokens per second)
+10.42.942.391 I slot print_timing: id  0 | task 380 |       total time =   12208.81 ms /   460 tokens
+10.42.942.397 I slot print_timing: id  0 | task 380 |    graphs reused =        619
+10.42.942.400 I slot print_timing: id  0 | task 380 |   graph reallocs =          0    /     0        (same size) / (changed size)
+10.42.943.193 I slot      release: id  0 | task 380 | stop processing: n_tokens = 715, truncated = 0
+14.39.062.322 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.322 (> 0.100 thold), f_keep = 0.358
+14.39.187.419 I slot launch_slot_: id  0 | task 628 | processing task, is_child = 0
+14.46.059.067 I slot print_timing: id  0 | task 628 | n_gen =    100, tg =  21.60 t/s, tg_3s =  21.82 t/s
+14.49.086.000 I slot print_timing: id  0 | task 628 | n_gen =    166, tg =  21.68 t/s, tg_3s =  21.81 t/s
+14.52.104.011 I slot print_timing: id  0 | task 628 | n_gen =    230, tg =  21.55 t/s, tg_3s =  21.21 t/s
+14.54.865.640 I slot print_timing: id  0 | task 628 | prompt eval time =    2288.95 ms /   523 tokens (    4.38 ms per token,   228.49 tokens per second)
+14.54.865.658 I slot print_timing: id  0 | task 628 |        eval time =   13388.60 ms /   291 tokens (   46.17 ms per token,    21.66 tokens per second)
+14.54.865.661 I slot print_timing: id  0 | task 628 |       total time =   15677.55 ms /   814 tokens
+14.54.865.663 I slot print_timing: id  0 | task 628 |    graphs reused =        907
+14.54.865.666 I slot print_timing: id  0 | task 628 |   graph reallocs =          0    /     0        (same size) / (changed size)
+14.54.873.623 I slot      release: id  0 | task 628 | stop processing: n_tokens = 1086, truncated = 0
+14.54.969.352 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.489 (> 0.100 thold), f_keep = 0.236
+14.55.073.967 I slot launch_slot_: id  0 | task 920 | processing task, is_child = 0
+15.00.389.969 I slot print_timing: id  0 | task 920 | n_gen =    100, tg =  22.72 t/s, tg_3s =  22.95 t/s
+15.03.415.749 I slot print_timing: id  0 | task 920 | n_gen =    167, tg =  22.49 t/s, tg_3s =  22.14 t/s
+15.04.337.601 I slot print_timing: id  0 | task 920 | prompt eval time =     959.28 ms /   248 tokens (    3.87 ms per token,   258.53 tokens per second)
+15.04.337.619 I slot print_timing: id  0 | task 920 |        eval time =    8303.93 ms /   188 tokens (   44.41 ms per token,    22.52 tokens per second)
+15.04.339.938 I slot print_timing: id  0 | task 920 |       total time =    9263.22 ms /   436 tokens
+15.04.339.956 I slot print_timing: id  0 | task 920 |    graphs reused =       1093
+15.04.339.959 I slot print_timing: id  0 | task 920 |   graph reallocs =          0    /     0        (same size) / (changed size)
+15.04.341.415 I slot      release: id  0 | task 920 | stop processing: n_tokens = 710, truncated = 0
+15.04.446.099 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.459 (> 0.100 thold), f_keep = 0.361
+15.04.526.931 I slot launch_slot_: id  0 | task 1109 | processing task, is_child = 0
+15.09.951.434 I slot print_timing: id  0 | task 1109 | n_gen =    100, tg =  22.23 t/s, tg_3s =  22.45 t/s
+15.12.953.727 I slot print_timing: id  0 | task 1109 | n_gen =    168, tg =  22.40 t/s, tg_3s =  22.65 t/s
+15.15.969.733 I slot print_timing: id  0 | task 1109 | n_gen =    234, tg =  22.25 t/s, tg_3s =  21.88 t/s
+15.19.012.205 I slot print_timing: id  0 | task 1109 | n_gen =    299, tg =  22.05 t/s, tg_3s =  21.36 t/s
+15.20.957.890 I slot print_timing: id  0 | task 1109 | prompt eval time =     970.67 ms /   286 tokens (    3.39 ms per token,   294.64 tokens per second)
+15.20.957.909 I slot print_timing: id  0 | task 1109 |        eval time =   15459.58 ms /   342 tokens (   45.34 ms per token,    22.06 tokens per second)
+15.20.957.912 I slot print_timing: id  0 | task 1109 |       total time =   16430.25 ms /   628 tokens
+15.20.957.914 I slot print_timing: id  0 | task 1109 |    graphs reused =       1432
+15.20.957.916 I slot print_timing: id  0 | task 1109 |   graph reallocs =          0    /     0        (same size) / (changed size)
+15.20.958.277 I slot      release: id  0 | task 1109 | stop processing: n_tokens = 899, truncated = 0
+20.26.682.927 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.499 (> 0.100 thold), f_keep = 0.285
+20.26.782.455 I slot launch_slot_: id  0 | task 1452 | processing task, is_child = 0
+20.32.174.899 I slot print_timing: id  0 | task 1452 | n_gen =    100, tg =  21.28 t/s, tg_3s =  21.49 t/s
+20.34.824.077 I slot print_timing: id  0 | task 1452 | prompt eval time =     738.86 ms /   238 tokens (    3.10 ms per token,   322.12 tokens per second)
+20.34.824.107 I slot print_timing: id  0 | task 1452 |        eval time =    7302.39 ms /   160 tokens (   45.93 ms per token,    21.77 tokens per second)
+20.34.824.111 I slot print_timing: id  0 | task 1452 |       total time =    8041.25 ms /   398 tokens
+20.34.824.113 I slot print_timing: id  0 | task 1452 |    graphs reused =       1590
+20.34.824.115 I slot print_timing: id  0 | task 1452 |   graph reallocs =          0    /     0        (same size) / (changed size)
+20.34.824.585 I slot      release: id  0 | task 1452 | stop processing: n_tokens = 672, truncated = 0
+20.34.847.372 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.551 (> 0.100 thold), f_keep = 0.411
+20.34.886.639 I slot launch_slot_: id  0 | task 1613 | processing task, is_child = 0
+20.40.021.479 I slot print_timing: id  0 | task 1613 | n_gen =    100, tg =  22.82 t/s, tg_3s =  23.05 t/s
+20.43.039.308 I slot print_timing: id  0 | task 1613 | n_gen =    169, tg =  22.84 t/s, tg_3s =  22.87 t/s
+20.46.078.228 I slot print_timing: id  0 | task 1613 | n_gen =    239, tg =  22.90 t/s, tg_3s =  23.04 t/s
+20.47.057.060 I slot print_timing: id  0 | task 1613 | prompt eval time =     793.91 ms /   225 tokens (    3.53 ms per token,   283.41 tokens per second)
+20.47.057.078 I slot print_timing: id  0 | task 1613 |        eval time =   11373.85 ms /   261 tokens (   43.75 ms per token,    22.86 tokens per second)
+20.47.057.081 I slot print_timing: id  0 | task 1613 |       total time =   12167.76 ms /   486 tokens
+20.47.057.083 I slot print_timing: id  0 | task 1613 |    graphs reused =       1848
+20.47.057.086 I slot print_timing: id  0 | task 1613 |   graph reallocs =          0    /     0        (same size) / (changed size)
+20.47.059.569 I slot      release: id  0 | task 1613 | stop processing: n_tokens = 761, truncated = 0
+25.46.117.613 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.699 (> 0.100 thold), f_keep = 0.363
+25.46.206.109 I slot launch_slot_: id  0 | task 1875 | processing task, is_child = 0
+25.51.541.347 I slot print_timing: id  0 | task 1875 | n_gen =    100, tg =  20.08 t/s, tg_3s =  20.28 t/s
+25.53.866.587 I slot print_timing: id  0 | task 1875 | prompt eval time =     404.06 ms /    69 tokens (    5.86 ms per token,   170.77 tokens per second)
+25.53.866.616 I slot print_timing: id  0 | task 1875 |        eval time =    7256.11 ms /   148 tokens (   49.36 ms per token,    20.26 tokens per second)
+25.53.866.620 I slot print_timing: id  0 | task 1875 |       total time =    7660.18 ms /   217 tokens
+25.53.866.622 I slot print_timing: id  0 | task 1875 |    graphs reused =       1993
+25.53.866.625 I slot print_timing: id  0 | task 1875 |   graph reallocs =          0    /     0        (same size) / (changed size)
+25.53.866.731 I slot      release: id  0 | task 1875 | stop processing: n_tokens = 542, truncated = 0
+30.47.150.657 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.635 (> 0.100 thold), f_keep = 0.601
+30.47.151.029 I slot launch_slot_: id  0 | task 2024 | processing task, is_child = 0
+30.52.447.382 I slot print_timing: id  0 | task 2024 | n_gen =    100, tg =  21.08 t/s, tg_3s =  21.29 t/s
+30.55.474.369 I slot print_timing: id  0 | task 2024 | n_gen =    170, tg =  21.88 t/s, tg_3s =  23.13 t/s
+30.56.798.902 I slot print_timing: id  0 | task 2024 | prompt eval time =     599.71 ms /   187 tokens (    3.21 ms per token,   311.82 tokens per second)
+30.56.798.915 I slot print_timing: id  0 | task 2024 |        eval time =    9047.80 ms /   200 tokens (   45.47 ms per token,    21.99 tokens per second)
+30.56.798.918 I slot print_timing: id  0 | task 2024 |       total time =    9647.51 ms /   387 tokens
+30.56.798.920 I slot print_timing: id  0 | task 2024 |    graphs reused =       2191
+30.56.798.928 I slot print_timing: id  0 | task 2024 |   graph reallocs =          0    /     0        (same size) / (changed size)
+30.56.799.046 I slot      release: id  0 | task 2024 | stop processing: n_tokens = 712, truncated = 0
+30.56.854.380 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.588 (> 0.100 thold), f_keep = 0.386
+30.56.928.485 I slot launch_slot_: id  0 | task 2225 | processing task, is_child = 0
+31.01.960.236 I slot print_timing: id  0 | task 2225 | n_gen =    100, tg =  22.98 t/s, tg_3s =  23.21 t/s
+31.03.547.448 I slot print_timing: id  0 | task 2225 | prompt eval time =     722.98 ms /   193 tokens (    3.75 ms per token,   266.95 tokens per second)
+31.03.547.466 I slot print_timing: id  0 | task 2225 |        eval time =    5895.71 ms /   136 tokens (   43.67 ms per token,    22.90 tokens per second)
+31.03.547.469 I slot print_timing: id  0 | task 2225 |       total time =    6618.69 ms /   329 tokens
+31.03.547.471 I slot print_timing: id  0 | task 2225 |    graphs reused =       2324
+31.03.547.473 I slot print_timing: id  0 | task 2225 |   graph reallocs =          0    /     0        (same size) / (changed size)
+31.03.547.631 I slot      release: id  0 | task 2225 | stop processing: n_tokens = 603, truncated = 0
+33.16.755.178 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.526 (> 0.100 thold), f_keep = 0.456
+33.16.794.701 I slot launch_slot_: id  0 | task 2362 | processing task, is_child = 0
+33.22.135.941 I slot print_timing: id  0 | task 2362 | n_gen =    100, tg =  21.57 t/s, tg_3s =  21.79 t/s
+33.25.136.309 I slot print_timing: id  0 | task 2362 | n_gen =    167, tg =  21.87 t/s, tg_3s =  22.33 t/s
+33.26.195.395 I slot print_timing: id  0 | task 2362 | prompt eval time =     751.91 ms /   248 tokens (    3.03 ms per token,   329.83 tokens per second)
+33.26.195.413 I slot print_timing: id  0 | task 2362 |        eval time =    8648.43 ms /   191 tokens (   45.52 ms per token,    21.97 tokens per second)
+33.26.195.416 I slot print_timing: id  0 | task 2362 |       total time =    9400.34 ms /   439 tokens
+33.26.195.418 I slot print_timing: id  0 | task 2362 |    graphs reused =       2513
+33.26.195.421 I slot print_timing: id  0 | task 2362 |   graph reallocs =          0    /     0        (same size) / (changed size)
+33.26.195.526 I slot      release: id  0 | task 2362 | stop processing: n_tokens = 713, truncated = 0
+33.26.223.237 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.632 (> 0.100 thold), f_keep = 0.386
+33.26.300.776 I slot launch_slot_: id  0 | task 2554 | processing task, is_child = 0
+33.31.103.217 I slot print_timing: id  0 | task 2554 | n_gen =    100, tg =  22.72 t/s, tg_3s =  22.95 t/s
+33.31.516.355 I slot print_timing: id  0 | task 2554 | prompt eval time =     444.57 ms /   160 tokens (    2.78 ms per token,   359.90 tokens per second)
+33.31.516.373 I slot print_timing: id  0 | task 2554 |        eval time =    4770.79 ms /   109 tokens (   44.17 ms per token,    22.64 tokens per second)
+33.31.516.376 I slot print_timing: id  0 | task 2554 |       total time =    5215.36 ms /   269 tokens
+33.31.516.378 I slot print_timing: id  0 | task 2554 |    graphs reused =       2619
+33.31.516.380 I slot print_timing: id  0 | task 2554 |   graph reallocs =          0    /     0        (same size) / (changed size)
+33.31.516.556 I slot      release: id  0 | task 2554 | stop processing: n_tokens = 543, truncated = 0
+35.51.754.099 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.526 (> 0.100 thold), f_keep = 0.506
+35.51.754.471 I slot launch_slot_: id  0 | task 2664 | processing task, is_child = 0
+35.57.236.803 I slot print_timing: id  0 | task 2664 | n_gen =    100, tg =  21.11 t/s, tg_3s =  21.33 t/s
+35.59.527.013 I slot print_timing: id  0 | task 2664 | prompt eval time =     793.09 ms /   248 tokens (    3.20 ms per token,   312.70 tokens per second)
+35.59.527.023 I slot print_timing: id  0 | task 2664 |        eval time =    6979.07 ms /   152 tokens (   46.22 ms per token,    21.64 tokens per second)
+35.59.527.026 I slot print_timing: id  0 | task 2664 |       total time =    7772.16 ms /   400 tokens
+35.59.527.029 I slot print_timing: id  0 | task 2664 |    graphs reused =       2769
+35.59.527.031 I slot print_timing: id  0 | task 2664 |   graph reallocs =          0    /     0        (same size) / (changed size)
+35.59.527.147 I slot      release: id  0 | task 2664 | stop processing: n_tokens = 674, truncated = 0
+35.59.534.883 I slot       select: id  0 | task -1 | selected slot by LCP similarity, f_sim_best = 0.632 (> 0.100 thold), f_keep = 0.408
+35.59.621.172 I slot launch_slot_: id  0 | task 2817 | processing task, is_child = 0
+36.04.431.078 I slot print_timing: id  0 | task 2817 | n_gen =    100, tg =  22.69 t/s, tg_3s =  22.91 t/s
+36.04.965.553 I slot print_timing: id  0 | task 2817 | prompt eval time =     445.72 ms /   160 tokens (    2.79 ms per token,   358.97 tokens per second)
+36.04.965.564 I slot print_timing: id  0 | task 2817 |        eval time =    4898.37 ms /   112 tokens (   44.13 ms per token,    22.66 tokens per second)
+36.04.965.567 I slot print_timing: id  0 | task 2817 |       total time =    5344.09 ms /   272 tokens
+36.04.965.569 I slot print_timing: id  0 | task 2817 |    graphs reused =       2878
+36.04.965.572 I slot print_timing: id  0 | task 2817 |   graph reallocs =          0    /     0        (same size) / (changed size)
+36.04.965.689 I slot      release: id  0 | task 2817 | stop processing: n_tokens = 546, truncated = 0
