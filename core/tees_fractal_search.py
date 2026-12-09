@@ -194,6 +194,24 @@ class FractalSearch:
             'similar': similar,
             'count': len(similar),
         }
+
+    def find_creative(self, vertices, links, sentence_words, mode="all", min_links=2):
+        """
+        Творчество: поиск X, связанного со всеми вершинами.
+        
+        vertices: список вершин (слов) — например, ["мягкое", "тёплое", "зелёное"].
+        links: словарь {word: set(sentences)} — связи (слово → предложения).
+        sentence_words: словарь {sentence: set(words)} — слова в предложениях.
+        mode: "all" | "entities" | "hubs" | "composites".
+        
+        Возвращает: список слов (или композитов) в зависимости от режима.
+        """
+        from core.creative import creative
+        return creative(
+            vertices, links, sentence_words,
+            min_links=min_links,
+            mode=mode,
+        )    
     
     def list_all(self) -> List[Dict[str, Any]]:
         return [l.to_dict() for l in self.listings.values()]
